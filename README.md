@@ -93,7 +93,7 @@ function. See the
 A provider is treated as Osaurus when **any** of these hold:
 
 - `providers.<id>.settings.osaurus === true`, or
-- its `baseURL` uses a `.local` hostname (e.g. `http://host1.local:1337/v1`), or
+- its `baseURL` uses a `.local` hostname (e.g. `http://myhost.local:1337/v1`), or
 - its `baseURL` port is in `autoDetectPorts` (default `[1337]`).
 
 Force it off with `settings.osaurus === false`, or use the plugin-level
@@ -149,8 +149,8 @@ API keys are read from opencode's auth store:
 
 ```json
 {
-  "host1": { "type": "api", "key": "osk-v1...." },
-  "host2":  { "type": "api", "key": "osk-v1...." }
+  "myhost":     { "type": "api", "key": "osk-v1...." },
+  "otherhost":  { "type": "api", "key": "osk-v1...." }
 }
 ```
 
@@ -175,7 +175,7 @@ node dist/cli.js --config <path>       # point at a specific config
 Sample output:
 
 ```
-=== host1 (http://host1.local:1337/v1) ===
+=== myhost (http://myhost.local:1337/v1) ===
   nanbeige4.2-3b-jang_6m   262144  temp=0.6  top_p=0.95  top_k=20   completion,tools,thinking
   raptor-0.6-4b-jang_6m   1048576  temp=1    top_p=0.95  top_k=-1   completion,tools,thinking
 ```
@@ -220,7 +220,7 @@ Semantics:
 ```ts
 import { scanModels, parseParameters } from "opencode-osaurus-model-discovery"
 
-const infos = await scanModels("http://host1.local:1337/v1", apiKey)
+const infos = await scanModels("http://myhost.local:1337/v1", apiKey)
 for (const info of infos) {
   console.log(info.id, info.context, info.params.temperature)
 }
