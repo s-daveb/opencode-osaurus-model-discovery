@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { baseUrlOf, isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
+import { isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
 import { discoverProviders } from "./enhance.js"
 import { createLogger } from "./logger.js"
 import { mergeModels, mergeOptionsOf } from "./merge.js"
@@ -21,19 +21,16 @@ import type { OsaurusModelInfo } from "./types.js"
  * opencode v2 requires the default export to be a definition object carrying an
  * `id` and a `setup` function; v1 took a bare plugin function.
  *
- * Models are contributed through a provider transform, which is the only editor
- * that can *add* a model rather than only restrict an existing one.
+ * Models are contributed through a provider transform — it is the only editor
+ * that can *add* a model. The model domain's editor can only edit models that
+ * already exist, so it is no use for discovery.
  *
- * Candidates are harvested from two places, because neither alone is complete:
- *
- *   - `provider` domain `editor.list()` — carries provider settings, but only
- *     for providers the provider domain has already taken up.
- *   - `model` domain `editor.provider.list()` — documented to include inactive
- *     templates, and runs after provider availability is resolved, so the
- *     config-defined Osaurus hosts show up here.
- *
- * Each provider is scanned at most once, and a completed scan reloads both
- * domains so the transforms re-run against a fuller view.
+ * The provider inventory is read during `setup` rather than inside the
+ * transform. Reading it from the transform does not work: the provider list
+ * fills in progressively, and a transform pass that observes it mid-resolution
+ * misses the config-defined providers that are actually Osaurus-backed.
+ * Scanning up front also means the transform's first pass already has results,
+ * so nothing has to reload a domain afterwards.
  */
 const plugin: Plugin.Plugin = {
   id: "osaurus-model-discovery",
@@ -52,58 +49,47 @@ const plugin: Plugin.Plugin = {
     if (options.enabled === false) return
 
     const discovered = new Map<string, OsaurusModelInfo[]>()
-    const attempted = new Set<string>()
 
-    const describe = (records: ReadonlyArray<{ provider: unknown }>): string =>
-      records
-        .map((record) => {
-          const provider = record.provider as ProviderLike
-          return `${provider.id}:${baseUrlOf(provider) ?? "-"}`
-        })
-        .join(",")
-
-    /** Start a scan for every Osaurus provider in `candidates` not yet tried. */
-    const startScans = (candidates: readonly ProviderLike[]): void => {
-      const pending = candidates.filter(
-        (provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options),
-      )
-      if (pending.length === 0) return
-
-      for (const provider of pending) attempted.add(provider.id!)
-      logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") })
-
-      void (async () => {
-        try {
-          const summary = await discoverProviders(pending, options, logger)
-          for (const [providerID, infos] of summary.discovered) discovered.set(providerID, infos)
-
-          let total = 0
-          for (const infos of discovered.values()) total += infos.length
-          logger.info("Osaurus discovery complete", { providers: discovered.size, models: total })
-
-          // Reload unconditionally: a later pass may reveal providers that were
-          // not visible when this scan started, and the reload is what re-runs
-          // these transforms. `attempted` bounds this to one scan per provider,
-          // so the reload chain settles.
-          await ctx.provider.reload()
-          await ctx.model.reload()
-        } catch (error) {
-          logger.error("Osaurus model discovery failed", {
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
-      })()
+    let inventory: unknown[] = []
+    try {
+      const listed = (await ctx.provider.list()) as { data?: unknown[] } | undefined
+      inventory = listed?.data ?? []
+    } catch (error) {
+      logger.warn("Could not read the provider inventory", {
+        error: error instanceof Error ? error.message : String(error),
+      })
     }
 
+    const candidates = inventory.filter(
+      (provider): provider is ProviderLike =>
+        !!provider &&
+        typeof provider === "object" &&
+        typeof (provider as ProviderLike).id === "string",
+    )
+    const targets = candidates.filter((provider) => isOsaurusProvider(provider.id!, provider, options))
+    logger.debug("Osaurus providers detected", { providers: targets.map((provider) => provider.id).join(",") })
+
+    if (targets.length === 0) {
+      logger.info("No Osaurus providers found; nothing to do")
+      return
+    }
+
+    const summary = await discoverProviders(targets, options, logger)
+    for (const [providerID, infos] of summary.discovered) discovered.set(providerID, infos)
+
+    let total = 0
+    for (const infos of discovered.values()) total += infos.length
+    logger.info("Osaurus discovery complete", { providers: discovered.size, models: total })
+
+    if (discovered.size === 0) return
+
     await ctx.provider.transform((editor) => {
-      const records = editor.list()
-      logger.debug("provider transform pass", { providers: describe(records) })
-
-      startScans(records.map((record) => record.provider as unknown as ProviderLike))
-
       for (const [providerID, infos] of discovered) {
         const record = editor.get(providerID)
-        if (!record) continue
+        if (!record) {
+          logger.debug("Provider not present in the provider editor", { provider: providerID })
+          continue
+        }
 
         const merged = mergeModels(record.models.values(), infos, providerID, mergeOptionsOf(options))
         if (merged.outcomes.length === 0) continue
@@ -117,12 +103,6 @@ const plugin: Plugin.Plugin = {
           total: merged.models.length,
         })
       }
-    })
-
-    await ctx.model.transform((editor) => {
-      const records = editor.provider.list()
-      logger.debug("model transform pass", { providers: describe(records) })
-      startScans(records.map((record) => record.provider as unknown as ProviderLike))
     })
   },
 }
