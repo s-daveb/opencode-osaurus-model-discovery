@@ -357,52 +357,78 @@ var plugin = {
     if (options.enabled === false)
       return;
     const discovered = new Map;
+    const merged = new Map;
+    const attempted = new Set;
+    let reloadRequested = false;
+    const startScans = async (candidates) => {
+      const pending = candidates.filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
+      if (pending.length === 0)
+        return 0;
+      for (const provider of pending)
+        attempted.add(provider.id);
+      logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") });
+      const summary = await discoverProviders(pending, options, logger);
+      for (const [providerID, infos] of summary.discovered)
+        discovered.set(providerID, infos);
+      let total = 0;
+      for (const infos of discovered.values())
+        total += infos.length;
+      logger.info("Osaurus discovery complete", { providers: discovered.size, models: total });
+      return summary.discovered.size;
+    };
+    const refresh = (providerID, existing) => {
+      const infos = discovered.get(providerID);
+      if (!infos)
+        return;
+      const result = mergeModels(existing, infos, providerID, mergeOptionsOf(options));
+      if (result.outcomes.length === 0)
+        return;
+      merged.set(providerID, result.models);
+    };
     let inventory = [];
     try {
-      const listed = await ctx.provider.list();
-      inventory = listed?.data ?? [];
+      inventory = (await ctx.provider.list())?.data ?? [];
     } catch (error) {
-      logger.warn("Could not read the provider inventory", {
+      logger.debug("Provider inventory unavailable", {
         error: error instanceof Error ? error.message : String(error)
       });
     }
-    const candidates = inventory.filter((provider) => !!provider && typeof provider === "object" && typeof provider.id === "string");
-    const targets = candidates.filter((provider) => isOsaurusProvider(provider.id, provider, options));
-    logger.debug("Osaurus providers detected", { providers: targets.map((provider) => provider.id).join(",") });
-    if (targets.length === 0) {
-      logger.info("No Osaurus providers found; nothing to do");
-      return;
-    }
-    const summary = await discoverProviders(targets, options, logger);
-    for (const [providerID, infos] of summary.discovered)
-      discovered.set(providerID, infos);
-    let total = 0;
-    for (const infos of discovered.values())
-      total += infos.length;
-    logger.info("Osaurus discovery complete", { providers: discovered.size, models: total });
-    if (discovered.size === 0)
-      return;
+    await startScans(inventory.filter(isProviderLike));
     await ctx.provider.transform((editor) => {
-      for (const [providerID, infos] of discovered) {
+      for (const providerID of discovered.keys()) {
         const record = editor.get(providerID);
         if (!record) {
-          logger.debug("Provider not present in the provider editor", { provider: providerID });
+          logger.debug("Provider editor does not carry this provider yet", { provider: providerID });
           continue;
         }
-        const merged = mergeModels(record.models.values(), infos, providerID, mergeOptionsOf(options));
-        if (merged.outcomes.length === 0)
-          continue;
-        editor.models.set(providerID, merged.models);
-        logger.info("Applied Osaurus models", {
-          provider: providerID,
-          added: merged.outcomes.filter((outcome) => outcome.added).length,
-          updated: merged.outcomes.filter((outcome) => !outcome.added).length,
-          total: merged.models.length
-        });
+        refresh(providerID, record.models.values());
       }
+      for (const [providerID, models] of merged) {
+        editor.models.set(providerID, models);
+        logger.info("Applied Osaurus models", { provider: providerID, total: models.length });
+      }
+      merged.clear();
+    });
+    await ctx.model.transform((editor) => {
+      (async () => {
+        try {
+          const gained = await startScans(editor.provider.list().map((record) => record.provider));
+          if (gained === 0 || reloadRequested)
+            return;
+          reloadRequested = true;
+          await ctx.provider.reload();
+        } catch (error) {
+          logger.debug("Provider reload skipped", {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      })();
     });
   }
 };
+function isProviderLike(value) {
+  return !!value && typeof value === "object" && typeof value.id === "string";
+}
 var plugin_default = plugin;
 export {
   plugin as OsaurusModelDiscoveryPlugin,
