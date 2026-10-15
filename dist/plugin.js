@@ -358,29 +358,39 @@ var plugin = {
       return;
     const discovered = new Map;
     const attempted = new Set;
+    const describe = (records) => records.map((record) => {
+      const provider = record.provider;
+      return `${provider.id}:${baseUrlOf(provider) ?? "-"}`;
+    }).join(",");
+    const startScans = (candidates) => {
+      const pending = candidates.filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
+      if (pending.length === 0)
+        return;
+      for (const provider of pending)
+        attempted.add(provider.id);
+      logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") });
+      (async () => {
+        try {
+          const summary = await discoverProviders(pending, options, logger);
+          for (const [providerID, infos] of summary.discovered)
+            discovered.set(providerID, infos);
+          let total = 0;
+          for (const infos of discovered.values())
+            total += infos.length;
+          logger.info("Osaurus discovery complete", { providers: discovered.size, models: total });
+          await ctx.provider.reload();
+          await ctx.model.reload();
+        } catch (error) {
+          logger.error("Osaurus model discovery failed", {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      })();
+    };
     await ctx.provider.transform((editor) => {
-      const pending = editor.list().map((record) => record.provider).filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
-      if (pending.length > 0) {
-        for (const provider of pending)
-          attempted.add(provider.id);
-        logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") });
-        (async () => {
-          try {
-            const summary = await discoverProviders(pending, options, logger);
-            for (const [providerID, infos] of summary.discovered)
-              discovered.set(providerID, infos);
-            let total = 0;
-            for (const infos of discovered.values())
-              total += infos.length;
-            logger.info("Osaurus discovery complete", { providers: discovered.size, models: total });
-            await ctx.provider.reload();
-          } catch (error) {
-            logger.error("Osaurus model discovery failed", {
-              error: error instanceof Error ? error.message : String(error)
-            });
-          }
-        })();
-      }
+      const records = editor.list();
+      logger.debug("provider transform pass", { providers: describe(records) });
+      startScans(records.map((record) => record.provider));
       for (const [providerID, infos] of discovered) {
         const record = editor.get(providerID);
         if (!record)
@@ -396,6 +406,11 @@ var plugin = {
           total: merged.models.length
         });
       }
+    });
+    await ctx.model.transform((editor) => {
+      const records = editor.provider.list();
+      logger.debug("model transform pass", { providers: describe(records) });
+      startScans(records.map((record) => record.provider));
     });
   }
 };

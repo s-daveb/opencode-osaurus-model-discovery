@@ -96,6 +96,25 @@ function harness(
     },
   }
 
+  const modelTransforms: Array<(editor: unknown) => void> = []
+
+  // The model domain's editor exposes provider templates (including inactive
+  // ones) — this is where the config-defined hosts show up.
+  const modelEditor = {
+    list: () => [],
+    get: () => undefined,
+    update: () => {},
+    remove: () => {},
+    provider: {
+      list: () =>
+        providers.map((provider) => ({
+          provider,
+          models: new Map([...models].filter(([, model]) => model.providerID === provider.id)),
+        })),
+      get: (providerID: string) => editor.get(providerID),
+    },
+  }
+
   const ctx = {
     options: { timeoutMs: 5000, autoDetectPorts: [host.port], ...extraOptions },
     provider: {
@@ -106,9 +125,17 @@ function harness(
         for (const transform of transforms) transform(editor)
       },
     },
+    model: {
+      transform: async (fn: (editor: unknown) => void) => {
+        modelTransforms.push(fn)
+      },
+      reload: async () => {
+        for (const transform of modelTransforms) transform(modelEditor)
+      },
+    },
   }
 
-  return { ctx, editor, transforms, applied }
+  return { ctx, editor, modelEditor, transforms, applied }
 }
 
 let host: { baseURL: string; port: number; close: () => Promise<void> }
@@ -197,11 +224,13 @@ describe("osaurus model discovery (opencode v2 plugin)", () => {
     const late = osaurusProvider("host2", host.baseURL)
     let revealed = false
 
-    const { ctx, editor, transforms, applied } = harness([late], new Map())
+    const { ctx, editor, modelEditor, transforms, applied } = harness([late], new Map())
     const originalList = editor.list.bind(editor)
     const originalGet = editor.get.bind(editor)
+    const originalProviderList = modelEditor.provider.list.bind(modelEditor.provider)
     editor.list = () => (revealed ? originalList() : [])
     editor.get = (providerID: string) => (revealed ? originalGet(providerID) : undefined)
+    modelEditor.provider.list = () => (revealed ? originalProviderList() : [])
 
     const register = ctx.provider.transform
     ctx.provider.transform = async (fn: (editor: unknown) => void) => {
