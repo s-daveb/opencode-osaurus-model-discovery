@@ -257,10 +257,6 @@ function createLogger() {
   };
 }
 
-// src/types.ts
-var DEFAULT_CONTEXT_LIMIT = 200000;
-var DEFAULT_OUTPUT_LIMIT = 32000;
-
 // src/merge.ts
 function capabilitiesOf(info, enabled) {
   const input = ["text"];
@@ -276,64 +272,38 @@ function capabilitiesOf(info, enabled) {
   }
   return { tools, input, output: ["text"] };
 }
-function buildModel(providerID, info, options = {}) {
-  const context = info.context ?? options.contextLimit ?? DEFAULT_CONTEXT_LIMIT;
-  return {
-    id: info.id,
-    modelID: info.id,
-    providerID,
-    name: info.id,
-    capabilities: capabilitiesOf(info, options.capabilities === true),
-    variants: [],
-    time: { released: 0 },
-    cost: [],
-    status: "active",
-    enabled: true,
-    limit: {
-      context,
-      output: options.outputLimit ?? DEFAULT_OUTPUT_LIMIT
-    }
-  };
-}
-function mergeModels(existing, discovered, providerID, options = {}) {
-  const byID = new Map;
-  for (const model of existing)
-    byID.set(model.id, model);
-  const preserve = options.preserveContext === true;
-  const outcomes = [];
-  for (const info of discovered) {
-    const current = byID.get(info.id);
-    if (!current) {
-      const model = buildModel(providerID, info, options);
-      byID.set(info.id, model);
-      outcomes.push({
-        id: info.id,
-        changed: [`limit.context=${model.limit.context}`],
-        context: info.context,
-        added: true
-      });
-      continue;
-    }
-    const changed = [];
-    if (typeof info.context === "number" && info.context > 0 && !preserve) {
-      if (current.limit?.context !== info.context) {
-        byID.set(info.id, { ...current, limit: { ...current.limit, context: info.context } });
-        changed.push(`limit.context=${info.context}`);
-      }
-    }
-    if (options.capabilities === true) {
-      const capabilities = capabilitiesOf(info, true);
-      const currentCaps = current.capabilities;
-      const differs = !!currentCaps && (currentCaps.tools !== capabilities.tools || capabilities.input.includes("image") && !currentCaps.input.includes("image"));
-      if (differs) {
-        byID.set(info.id, { ...current, capabilities: { ...capabilities } });
-        changed.push("capabilities");
-      }
-    }
-    if (changed.length > 0)
-      outcomes.push({ id: info.id, changed, context: info.context });
+function patchFor(info, options = {}) {
+  const patch = {};
+  if (!options.preserveContext && typeof info.context === "number" && info.context > 0) {
+    patch.limit = { context: info.context };
   }
-  return { models: [...byID.values()], outcomes };
+  if (options.capabilities === true) {
+    patch.capabilities = capabilitiesOf(info, true);
+  }
+  return patch;
+}
+function applyPatch(model, patch) {
+  const changed = [];
+  if (patch.limit && typeof patch.limit.context === "number") {
+    model.limit = { ...model.limit, context: patch.limit.context };
+    changed.push(`limit.context=${patch.limit.context}`);
+  }
+  if (patch.capabilities) {
+    const current = model.capabilities ?? {};
+    const next = patch.capabilities;
+    const differs = current.tools !== next.tools || Array.isArray(next.input) && Array.isArray(current.input) && next.input.length !== current.input.length;
+    if (differs) {
+      model.capabilities = { ...current, ...next };
+      changed.push("capabilities");
+    }
+  }
+  return changed;
+}
+function patchesFor(infos, options = {}) {
+  const patches = new Map;
+  for (const info of infos)
+    patches.set(info.id, patchFor(info, options));
+  return patches;
 }
 function mergeOptionsOf(options) {
   return {
@@ -356,34 +326,32 @@ var plugin = {
     });
     if (options.enabled === false)
       return;
-    const discovered = new Map;
-    const merged = new Map;
+    const patches = new Map;
     const attempted = new Set;
-    let reloadRequested = false;
-    const startScans = async (candidates) => {
+    const scan = async (candidates) => {
       const pending = candidates.filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
       if (pending.length === 0)
         return 0;
       for (const provider of pending)
         attempted.add(provider.id);
-      logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") });
+      logger.debug("Scanning Osaurus providers", {
+        providers: pending.map((provider) => provider.id).join(",")
+      });
       const summary = await discoverProviders(pending, options, logger);
-      for (const [providerID, infos] of summary.discovered)
-        discovered.set(providerID, infos);
-      let total = 0;
-      for (const infos of discovered.values())
-        total += infos.length;
-      logger.info("Osaurus discovery complete", { providers: discovered.size, models: total });
+      const mergeOptions = mergeOptionsOf(options);
+      for (const [providerID, infos] of summary.discovered) {
+        const perProvider = patchesFor(infos, mergeOptions);
+        if (perProvider.size > 0)
+          patches.set(providerID, perProvider);
+      }
+      let providers = 0;
+      let models = 0;
+      for (const perProvider of patches.values()) {
+        providers++;
+        models += perProvider.size;
+      }
+      logger.info("Osaurus discovery complete", { providers, models });
       return summary.discovered.size;
-    };
-    const refresh = (providerID, existing) => {
-      const infos = discovered.get(providerID);
-      if (!infos)
-        return;
-      const result = mergeModels(existing, infos, providerID, mergeOptionsOf(options));
-      if (result.outcomes.length === 0)
-        return;
-      merged.set(providerID, result.models);
     };
     let inventory = [];
     try {
@@ -393,32 +361,29 @@ var plugin = {
         error: error instanceof Error ? error.message : String(error)
       });
     }
-    await startScans(inventory.filter(isProviderLike));
-    await ctx.provider.transform((editor) => {
-      for (const providerID of discovered.keys()) {
-        const record = editor.get(providerID);
-        if (!record) {
-          logger.debug("Provider editor does not carry this provider yet", { provider: providerID });
-          continue;
-        }
-        refresh(providerID, record.models.values());
-      }
-      for (const [providerID, models] of merged) {
-        editor.models.set(providerID, models);
-        logger.info("Applied Osaurus models", { provider: providerID, total: models.length });
-      }
-      merged.clear();
-    });
+    await scan(inventory.filter(isProviderLike));
     await ctx.model.transform((editor) => {
+      for (const [providerID, perProvider] of patches) {
+        let updated = 0;
+        for (const [modelID, patch] of perProvider) {
+          editor.update(providerID, modelID, (model) => {
+            if (applyPatch(model, patch).length > 0)
+              updated++;
+          });
+        }
+        logger.debug("Applied Osaurus models", { provider: providerID, models: perProvider.size, updated });
+      }
       (async () => {
+        const missing = editor.provider.list().map((record) => record.provider).filter((provider) => !!provider.id && !attempted.has(provider.id));
+        if (missing.length === 0)
+          return;
+        const gained = await scan(missing);
+        if (gained === 0)
+          return;
         try {
-          const gained = await startScans(editor.provider.list().map((record) => record.provider));
-          if (gained === 0 || reloadRequested)
-            return;
-          reloadRequested = true;
-          await ctx.provider.reload();
+          await ctx.model.reload();
         } catch (error) {
-          logger.debug("Provider reload skipped", {
+          logger.debug("Model reload skipped", {
             error: error instanceof Error ? error.message : String(error)
           });
         }

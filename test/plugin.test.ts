@@ -45,19 +45,28 @@ function startFakeOsaurus(models: Record<string, { context?: number; capabilitie
   })
 }
 
-/** A model as opencode would already have resolved it before the plugin runs. */
-function resolvedModel(providerID: string, id: string, context: number) {
+/** Mirrors opencode's `Model.Info.default`, which `editor.update` falls back to. */
+function defaultModel(providerID: string, modelID: string) {
   return {
-    id,
-    modelID: id,
+    id: modelID,
+    modelID,
     providerID,
-    name: id,
+    name: modelID,
     capabilities: { tools: true, input: ["text"], output: ["text"] },
-    variants: [{ id: "high", settings: { reasoningEffort: "high" } }],
+    variants: [],
     time: { released: 0 },
     cost: [],
     status: "active" as const,
     enabled: true,
+    limit: { context: 200_000, output: 32_000 },
+  }
+}
+
+/** A model as opencode would already have resolved it from the config. */
+function resolvedModel(providerID: string, id: string, context: number) {
+  return {
+    ...defaultModel(providerID, id),
+    variants: [{ id: "high", settings: { reasoningEffort: "high" } }],
     limit: { context, output: 32_000 },
   }
 }
@@ -65,96 +74,133 @@ function resolvedModel(providerID: string, id: string, context: number) {
 /**
  * Drive the plugin through the opencode v2 lifecycle.
  *
- * `inventory` is what `ctx.provider.list()` reports during setup; `resolved` is
- * what the model domain's editor carries once provider availability has been
- * resolved. They are not the same set, and modelling that difference is the
- * whole point of these tests.
+ * `inventory` is what `ctx.provider.list()` reports during setup; `templates`
+ * is what the model editor's `editor.provider` carries, which includes inactive
+ * providers. They differ in practice, and modelling that is the point here.
  */
 function harness(options: {
   inventory?: Array<Record<string, unknown>>
-  resolved?: Array<Record<string, unknown>>
+  templates?: Array<Record<string, unknown>>
   models?: Map<string, any>
   options?: Record<string, unknown>
 }) {
   const inventory = options.inventory ?? []
-  const resolved = options.resolved ?? inventory
-  const models = options.models ?? new Map<string, any>()
+  const templates = options.templates ?? inventory
+  const seeded = options.models ?? new Map<string, any>()
 
-  const providerTransforms: Array<(editor: unknown) => void> = []
-  const modelTransforms: Array<(editor: unknown) => void> = []
-  const applied = new Map<string, any[]>()
-  let reloads = 0
-
-  const record = (provider: Record<string, unknown>) => ({
-    provider,
-    models: new Map([...models].filter(([, model]) => model.providerID === provider.id)),
-  })
-
-  const providerEditor = {
-    list: () => resolved.map(record),
-    get: (providerID: string) => {
-      const provider = resolved.find((candidate) => candidate.id === providerID)
-      return provider ? record(provider) : undefined
-    },
-    models: {
-      set: (providerID: string, list: any[]) => applied.set(providerID, list),
-      update: () => {},
-      remove: () => {},
-    },
+  // providerID -> modelID -> model, owned by the editor exactly as opencode owns it.
+  const state = new Map<string, Map<string, any>>()
+  for (const [modelID, model] of seeded) {
+    const per = state.get(model.providerID) ?? new Map<string, any>()
+    per.set(modelID, structuredClone(model))
+    state.set(model.providerID, per)
   }
 
-  const modelEditor = {
-    list: () => [],
-    get: () => undefined,
-    update: () => {},
-    remove: () => {},
+  const transforms: Array<(editor: unknown) => void> = []
+  let reloads = 0
+  let writes = 0
+
+  const draft = (providerID: string, modelID: string): any =>
+    structuredClone(state.get(providerID)?.get(modelID) ?? defaultModel(providerID, modelID))
+
+  const editor = {
+    list: (providerID?: string) => {
+      const ids = providerID === undefined ? [...state.keys()] : [providerID]
+      return ids.flatMap((id) => [...(state.get(id)?.keys() ?? [])].map((modelID) => draft(id, modelID)))
+    },
+    get: (providerID: string, modelID: string) => {
+      const current = state.get(providerID)?.get(modelID)
+      return current ? draft(providerID, modelID) : undefined
+    },
+    // Materialises the model when it does not exist yet, as opencode does for
+    // an available provider.
+    update: (providerID: string, modelID: string, update: (model: any) => void) => {
+      writes++
+      const per = state.get(providerID) ?? new Map<string, any>()
+      const model = draft(providerID, modelID)
+      update(model)
+      per.set(modelID, model)
+      state.set(providerID, per)
+    },
+    remove: (providerID: string, modelID: string) => {
+      state.get(providerID)?.delete(modelID)
+    },
+    default: { get: () => undefined, set: () => {} },
     provider: {
-      list: () => resolved.map(record),
+      list: () =>
+        templates.map((provider) => ({
+          provider,
+          models: new Map(
+            [...(state.get(String(provider.id)) ?? new Map())].map(([modelID, model]) => [
+              modelID,
+              structuredClone(model),
+            ]),
+          ),
+        })),
       get: (providerID: string) => {
-        const provider = resolved.find((candidate) => candidate.id === providerID)
-        return provider ? record(provider) : undefined
+        const provider = templates.find((candidate) => candidate.id === providerID)
+        return provider ? { provider, models: new Map() } : undefined
       },
     },
   }
 
-  const runProviderTransforms = () => {
-    for (const transform of providerTransforms) transform(providerEditor)
+  const runTransforms = () => {
+    for (const transform of transforms) transform(editor)
   }
 
   const ctx = {
     options: { timeoutMs: 5000, autoDetectPorts: [host.port], ...options.options },
     provider: {
       list: async () => ({ data: inventory }),
-      transform: async (fn: (editor: unknown) => void) => {
-        providerTransforms.push(fn)
-      },
-      reload: async () => {
-        reloads++
-        runProviderTransforms()
-      },
     },
     model: {
       transform: async (fn: (editor: unknown) => void) => {
-        modelTransforms.push(fn)
+        transforms.push(fn)
       },
-      reload: async () => {},
+      reload: async () => {
+        reloads++
+        runTransforms()
+      },
     },
   }
 
   return {
     ctx,
-    applied,
+    state,
     get reloads() {
       return reloads
     },
-    /** What opencode does: resolve the provider domain, then the model domain. */
+    models(providerID: string) {
+      return state.get(providerID) ?? new Map<string, any>()
+    },
+    /**
+     * What opencode does: load plugins, then replay the model transforms.
+     * The plugin may kick off a second scan and reload, so wait for the
+     * editor to stop changing rather than assuming one pass is enough.
+     */
     async run() {
       await plugin.setup(ctx as never)
-      runProviderTransforms()
-      for (const transform of modelTransforms) transform(modelEditor)
-      await waitFor(() => applied.size > 0, 2000).catch(() => {})
-      return applied
+      runTransforms()
+      await settle()
+      return state
     },
+  }
+
+  async function settle(timeoutMs = 3000) {
+    const deadline = Date.now() + timeoutMs
+    let stableFor = 0
+    let seen = writes
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      if (writes === seen) {
+        stableFor += 10
+        if (stableFor >= 60) return
+      } else {
+        seen = writes
+        stableFor = 0
+      }
+    }
+    throw new Error("editor never settled")
   }
 }
 
@@ -192,85 +238,99 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
 }
 
 describe("osaurus model discovery (opencode v2 plugin)", () => {
-  test("adds unknown models and refreshes known context limits", async () => {
-    const providers = [osaurusProvider("host1", host.baseURL)]
+  test("adds undeclared models and refreshes declared context limits", async () => {
     const h = harness({
-      inventory: providers,
+      inventory: [osaurusProvider("host1", host.baseURL)],
       models: new Map([["ornith-1.5-9b-mxfp8", resolvedModel("host1", "ornith-1.5-9b-mxfp8", 200_000)]]),
     })
 
-    const applied = await h.run()
-    const byId = new Map(applied.get("host1")!.map((model) => [model.id, model]))
+    await h.run()
+    const models = h.models("host1")
 
     // Refreshed from the server, not opencode's 200k default.
-    expect(byId.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(524_288)
-    // Existing config-declared data survives.
-    expect(byId.get("ornith-1.5-9b-mxfp8")!.variants).toEqual([{ id: "high", settings: { reasoningEffort: "high" } }])
+    expect(models.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(524_288)
+    // Config-declared data survives.
+    expect(models.get("ornith-1.5-9b-mxfp8")!.variants).toEqual([{ id: "high", settings: { reasoningEffort: "high" } }])
 
-    // Discovered models the config never declared.
-    expect(byId.get("raptor-0.6-4b-jang_6m")!.limit).toEqual({ context: 32_768, output: 32_000 })
-    expect(byId.get("raptor-0.6-4b-jang_6m")!.providerID).toBe("host1")
-    expect(byId.get("raptor-0.6-4b-jang_6m")!.enabled).toBe(true)
-    expect(byId.get("foundation")!.enabled).toBe(true)
+    // Models the config never declared are materialised by editor.update.
+    expect(models.get("raptor-0.6-4b-jang_6m")!.limit.context).toBe(32_768)
+    expect(models.get("raptor-0.6-4b-jang_6m")!.providerID).toBe("host1")
+    expect(models.get("raptor-0.6-4b-jang_6m")!.enabled).toBe(true)
+    expect(models.get("foundation")!.limit.context).toBe(16_384)
 
-    // A model with no reported context falls back to the default, not zero.
-    expect(byId.get("broken-model")!.limit.context).toBe(200_000)
-    expect(applied.get("host1")).toHaveLength(4)
+    // No reported context -> opencode's own default is left in place.
+    expect(models.get("broken-model")!.limit.context).toBe(200_000)
+
+    expect(models.size).toBe(4)
   })
 
-  test("finds providers that only appear after provider availability resolves", async () => {
-    // The cold-start inventory has only the catalog; the config-defined host
-    // shows up in the model domain instead.
-    const catalog = { id: "atomic-chat", name: "Atomic", package: "aisdk:@ai-sdk/openai-compatible", activation: "auto", settings: { baseURL: "https://example.invalid/v1" } }
-    const h = harness({ inventory: [catalog], resolved: [catalog, osaurusProvider("host2", host.baseURL)] })
-
-    const applied = await h.run()
-
-    expect([...applied.keys()]).toEqual(["host2"])
-    expect(h.reloads).toBe(1)
-    const byId = new Map(applied.get("host2")!.map((model) => [model.id, model]))
-    expect(byId.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(524_288)
-  })
-
-  test("preserveContext keeps a limit the config already set", async () => {
-    const providers = [osaurusProvider("host1", host.baseURL)]
+  test("preserveContext leaves limits untouched", async () => {
     const h = harness({
-      inventory: providers,
+      inventory: [osaurusProvider("host1", host.baseURL)],
       models: new Map([["ornith-1.5-9b-mxfp8", resolvedModel("host1", "ornith-1.5-9b-mxfp8", 4096)]]),
       options: { preserveContext: true },
     })
 
-    const byId = new Map((await h.run()).get("host1")!.map((model) => [model.id, model]))
-    expect(byId.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(4096)
+    await h.run()
+    const models = h.models("host1")
+    expect(models.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(4096)
   })
 
   test("capabilities option narrows tools and adds image input", async () => {
-    const providers = [osaurusProvider("host1", host.baseURL)]
-    const h = harness({ inventory: providers, options: { capabilities: true } })
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      options: { capabilities: true },
+    })
 
-    const byId = new Map((await h.run()).get("host1")!.map((model) => [model.id, model]))
-    expect(byId.get("ornith-1.5-9b-mxfp8")!.capabilities).toEqual({
+    await h.run()
+    const models = h.models("host1")
+    expect(models.get("ornith-1.5-9b-mxfp8")!.capabilities).toEqual({
       tools: true,
       input: ["text", "image"],
       output: ["text"],
     })
-    expect(byId.get("raptor-0.6-4b-jang_6m")!.capabilities.tools).toBe(true)
+    expect(models.get("raptor-0.6-4b-jang_6m")!.capabilities.tools).toBe(true)
+  })
+
+  test("discovers providers the setup inventory did not include", async () => {
+    // Cold start: ctx.provider.list() only carries the catalog, and the
+    // config-defined host shows up in the model editor's templates instead.
+    const catalog = {
+      id: "atomic-chat",
+      name: "Atomic",
+      package: "aisdk:@ai-sdk/openai-compatible",
+      activation: "auto",
+      settings: { baseURL: "https://example.invalid/v1" },
+    }
+    const h = harness({ inventory: [catalog], templates: [catalog, osaurusProvider("host2", host.baseURL)] })
+
+    await h.run()
+    expect(h.reloads).toBe(1)
+    expect(h.models("host2").get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(524_288)
+    expect(h.state.has("atomic-chat")).toBe(false)
   })
 
   test("skips providers that are not Osaurus-backed", async () => {
-    const providers = [
-      osaurusProvider("host1", host.baseURL),
-      { id: "anthropic", name: "Anthropic", package: "aisdk:@ai-sdk/anthropic", activation: "auto", settings: {} },
-    ]
-    const h = harness({ inventory: providers })
+    const h = harness({
+      inventory: [
+        osaurusProvider("host1", host.baseURL),
+        { id: "anthropic", name: "Anthropic", package: "aisdk:@ai-sdk/anthropic", activation: "auto", settings: {} },
+      ],
+    })
 
-    expect([...(await h.run()).keys()]).toEqual(["host1"])
+    await h.run()
+    expect(h.state.has("anthropic")).toBe(false)
+    expect(h.models("host1").size).toBe(4)
   })
 
-  test("enabled:false registers no transform at all", async () => {
-    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)], options: { enabled: false } })
+  test("enabled:false registers no transform and writes nothing", async () => {
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      options: { enabled: false },
+    })
+
     await plugin.setup(h.ctx as never)
     expect(h.reloads).toBe(0)
-    expect((await h.run()).size).toBe(0)
+    expect(h.state.size).toBe(0)
   })
 })

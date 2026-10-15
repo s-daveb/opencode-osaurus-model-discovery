@@ -2,13 +2,13 @@ export { OsaurusModelDiscoveryPlugin, default } from "./plugin.js"
 export { discoverProviders } from "./enhance.js"
 export type { EnhanceSummary, ProviderScanSummary } from "./enhance.js"
 export {
-  buildModel,
+  applyPatch,
   capabilitiesOf,
-  mergeModelInfo,
-  mergeModels,
   mergeOptionsOf,
+  patchFor,
+  patchesFor,
 } from "./merge.js"
-export type { MergeOptions, MergeOutcome, MergeResult } from "./merge.js"
+export type { MergeOptions, MergeOutcome, ModelPatch } from "./merge.js"
 export {
   scanModels,
   fetchModelIds,
@@ -22,6 +22,7 @@ export {
 } from "./osaurus.js"
 export { getProviderApiKey, getAuthFilePath } from "./auth.js"
 export { baseUrlOf, isOsaurusProvider, parseOptions, DEFAULT_AUTO_DETECT_PORTS } from "./config.js"
+export type { ProviderLike } from "./config.js"
 export { parseJsonc, stripJsonc } from "./jsonc.js"
 export { createLogger, SERVICE } from "./logger.js"
 export type { PluginLogger } from "./logger.js"
