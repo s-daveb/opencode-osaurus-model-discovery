@@ -52,6 +52,7 @@ export async function discoverProviders(
       try {
         const infos = await scanModels(baseURL, apiKey, {
           showEndpoint: options.showEndpoint,
+          modelsEndpoint: options.modelsEndpoint,
           timeoutMs: options.timeoutMs,
         })
         summary.discovered.set(name, infos)

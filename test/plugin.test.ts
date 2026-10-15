@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
+import { fetchModelIds, scanModels } from "../src/osaurus.js"
 
 /**
  * Minimal stand-in for an Osaurus host: serves `/v1/models` and `/show` so the
@@ -236,6 +237,57 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
 }
+
+describe("endpoints", () => {
+  test("fetchModelIds honours a custom modelsEndpoint", async () => {
+    const seen: string[] = []
+    const server = createServer((req, res) => {
+      seen.push(req.url ?? "")
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ data: [{ id: "alpha" }, { id: "beta" }] }))
+    })
+    const { port } = (await new Promise<AddressInfo>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve(server.address() as AddressInfo)),
+    )) as { port: number }
+
+    const baseURL = `http://127.0.0.1:${port}/v1`
+
+    // Default appends "/models" to the baseURL, which already carries /v1.
+    await expect(fetchModelIds(baseURL, undefined)).resolves.toEqual(["alpha", "beta"])
+    expect(seen.at(-1)).toBe("/v1/models")
+
+    // An explicit endpoint is used verbatim instead.
+    await expect(fetchModelIds(baseURL, undefined, 5000, "/openai/models")).resolves.toEqual(["alpha", "beta"])
+    expect(seen.at(-1)).toBe("/v1/openai/models")
+
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  test("scanModels threads modelsEndpoint through", async () => {
+    const seen: string[] = []
+    const server = createServer((req, res) => {
+      seen.push(req.url ?? "")
+      const json = (body: unknown) => {
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify(body))
+      }
+      if (req.url?.endsWith("/custom/models")) return json({ data: [{ id: "alpha" }] })
+      if (req.url?.endsWith("/show")) return json({ model_info: { "x.context_length": 4096 }, capabilities: [] })
+      res.writeHead(404).end()
+    })
+    const { port } = (await new Promise<AddressInfo>((resolve) =>
+      server.listen(0, "127.0.0.1", () => resolve(server.address() as AddressInfo)),
+    )) as { port: number }
+
+    const infos = await scanModels(`http://127.0.0.1:${port}/v1`, undefined, { modelsEndpoint: "/custom/models" })
+
+    expect(seen).toContain("/v1/custom/models")
+    expect(infos.map((info) => info.id)).toEqual(["alpha"])
+    expect(infos[0].context).toBe(4096)
+
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+})
 
 describe("osaurus model discovery (opencode v2 plugin)", () => {
   test("adds undeclared models and refreshes declared context limits", async () => {

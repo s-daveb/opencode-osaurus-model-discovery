@@ -7,7 +7,9 @@ import type {
 } from "./types.js"
 
 export const DEFAULT_TIMEOUT_MS = 10_000
-export const DEFAULT_MODELS_ENDPOINT = "/v1/models"
+
+/** Appended to the provider `baseURL`, which already carries the `/v1` prefix. */
+export const DEFAULT_MODELS_ENDPOINT = "/models"
 
 /** Build the origin (scheme://host:port) with any path prefix stripped. */
 export function originOf(baseURL: string): string {
@@ -34,13 +36,14 @@ async function request(url: string, apiKey: string | undefined, init: RequestIni
   }
 }
 
-/** `GET {baseURL}/models` -> list of model ids. */
+/** `GET {baseURL}{modelsEndpoint}` -> list of model ids. */
 export async function fetchModelIds(
   baseURL: string,
   apiKey: string | undefined,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  modelsEndpoint: string = DEFAULT_MODELS_ENDPOINT,
 ): Promise<string[]> {
-  const url = `${baseURL.replace(/\/+$/, "")}/models`
+  const url = `${baseURL.replace(/\/+$/, "")}${modelsEndpoint}`
   const data = (await request(url, apiKey, { method: "GET" }, timeoutMs)) as OsaurusModelsResponse
   const list = Array.isArray(data?.data) ? data.data : []
   return list
@@ -114,11 +117,12 @@ export function toModelInfo(id: string, show: OsaurusShowResult): OsaurusModelIn
 export async function scanModels(
   baseURL: string,
   apiKey: string | undefined,
-  options: { showEndpoint?: string; timeoutMs?: number } = {},
+  options: { showEndpoint?: string; modelsEndpoint?: string; timeoutMs?: number } = {},
 ): Promise<OsaurusModelInfo[]> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const showEndpoint = options.showEndpoint ?? "/show"
-  const ids = await fetchModelIds(baseURL, apiKey, timeoutMs)
+  const modelsEndpoint = options.modelsEndpoint ?? DEFAULT_MODELS_ENDPOINT
+  const ids = await fetchModelIds(baseURL, apiKey, timeoutMs, modelsEndpoint)
   const results = await Promise.all(
     ids.map(async (id) => {
       try {

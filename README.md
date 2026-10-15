@@ -9,7 +9,7 @@ response: the model's real context length and default sampling parameters live
 behind `POST /show`. This plugin queries both endpoints and contributes the
 results as opencode models.
 
-**Requires opencode `>=2.0.30`.** For opencode v1, use `v0.1.2`.
+**Requires opencode v2.** Verified against `2.0.30`. For opencode v1, use `v0.1.2`.
 
 > **Version note.** `v0.2.0` through `v0.2.4` discover models but do **not**
 > attach them: they used the provider transform, whose editor never carries
@@ -110,6 +110,7 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `providers.include` | `string[]` | —        | Only scan these provider ids. |
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
 | `showEndpoint`      | `string`   | `/show`  | Path appended to `baseURL` for the show call. |
+| `modelsEndpoint`    | `string`   | `/models` | Path appended to `baseURL` to list models. |
 | `autoDetectPorts`   | `number[]` | `[1337]` | Ports that mark a provider as Osaurus. |
 
 > **`preserveContext`** — opencode gives every model a default `limit.context`
@@ -119,9 +120,24 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 
 ### Logging
 
-opencode v2 dropped the `app.log` client API that v1 plugins used, so the plugin
-writes to stderr, which opencode captures in its own log. Set
-`OSAURUS_DISCOVERY_LOG_LEVEL=debug` for verbose output.
+opencode v2 removed the `app.log` client API that v1 plugins used, so there is
+no longer a way for a plugin to write into opencode's own log. The plugin emits
+structured lines to **stderr** instead:
+
+```
+message="Osaurus discovery complete" level=INFO service=osaurus-model-discovery providers=2 models=16
+```
+
+Those lines surface wherever the plugin's process output is shown — reliably
+with a standalone run:
+
+```sh
+OSAURUS_DISCOVERY_LOG_LEVEL=debug opencode models --standalone --print-logs
+```
+
+They do **not** appear in `~/.local/share/opencode/log/opencode.log` when
+opencode runs as a background service; only opencode's own entries do there.
+Set `OSAURUS_DISCOVERY_LOG_LEVEL=debug` for verbose output (default `info`).
 
 ## Authentication
 

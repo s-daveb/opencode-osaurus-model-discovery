@@ -91,6 +91,7 @@ async function getProviderApiKey(providerName) {
 
 // src/osaurus.ts
 var DEFAULT_TIMEOUT_MS = 1e4;
+var DEFAULT_MODELS_ENDPOINT = "/models";
 async function request(url, apiKey, init, timeoutMs) {
   const controller = new AbortController;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -110,8 +111,8 @@ async function request(url, apiKey, init, timeoutMs) {
     clearTimeout(timer);
   }
 }
-async function fetchModelIds(baseURL, apiKey, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const url = `${baseURL.replace(/\/+$/, "")}/models`;
+async function fetchModelIds(baseURL, apiKey, timeoutMs = DEFAULT_TIMEOUT_MS, modelsEndpoint = DEFAULT_MODELS_ENDPOINT) {
+  const url = `${baseURL.replace(/\/+$/, "")}${modelsEndpoint}`;
   const data = await request(url, apiKey, { method: "GET" }, timeoutMs);
   const list = Array.isArray(data?.data) ? data.data : [];
   return list.map((m) => m?.id).filter((id) => typeof id === "string" && id.length > 0);
@@ -162,7 +163,8 @@ function toModelInfo(id, show) {
 async function scanModels(baseURL, apiKey, options = {}) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const showEndpoint = options.showEndpoint ?? "/show";
-  const ids = await fetchModelIds(baseURL, apiKey, timeoutMs);
+  const modelsEndpoint = options.modelsEndpoint ?? DEFAULT_MODELS_ENDPOINT;
+  const ids = await fetchModelIds(baseURL, apiKey, timeoutMs, modelsEndpoint);
   const results = await Promise.all(ids.map(async (id) => {
     try {
       const show = await fetchShow(baseURL, apiKey, id, showEndpoint, timeoutMs);
@@ -193,6 +195,7 @@ async function discoverProviders(providers, options, logger) {
     try {
       const infos = await scanModels(baseURL, apiKey, {
         showEndpoint: options.showEndpoint,
+        modelsEndpoint: options.modelsEndpoint,
         timeoutMs: options.timeoutMs
       });
       summary.discovered.set(name, infos);
