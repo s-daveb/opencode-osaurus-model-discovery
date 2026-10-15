@@ -27,11 +27,11 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc && bun run bundle",
+    "compile": "tsc && bun run bundle",
     "bundle": "bun build src/plugin.ts --target=node --format=esm --outfile=dist/plugin.js",
     "typecheck": "tsc --noEmit",
     "scan": "node --experimental-strip-types src/cli.ts",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run compile"
   },
   "keywords": [
     "opencode",
