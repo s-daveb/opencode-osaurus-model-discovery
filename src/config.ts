@@ -1,22 +1,24 @@
+import type { Provider } from "@opencode/plugin"
 import type { OsaurusDiscoveryOptions } from "./types.js"
 
 export const DEFAULT_AUTO_DETECT_PORTS = [1337]
 
-/** A minimal view of an opencode provider config entry. */
-export interface ProviderConfig {
-  name?: string
-  npm?: string
-  options?: {
-    baseURL?: string
-    apiKey?: string
-    osaurus?: boolean
-    [key: string]: unknown
-  }
-  models?: Record<string, any>
-  [key: string]: unknown
+/**
+ * Minimal structural view of a provider.
+ *
+ * Accepts both a resolved `Provider.Info` (what the runtime hands plugins) and
+ * the sparse `providers.<id>` entries found in an opencode v2 config file,
+ * which only carry the fields the user actually wrote.
+ */
+export interface ProviderLike {
+  id?: string
+  settings?: Record<string, unknown>
 }
 
-/** Normalize plugin options coming from `plugin: [["pkg", { ... }]]`. */
+/**
+ * Normalize plugin options coming from
+ * `plugins: [{ "package": "opencode-osaurus-model-discovery", "options": { ... } }]`.
+ */
 export function parseOptions(raw: Record<string, unknown> | undefined): OsaurusDiscoveryOptions {
   const opts = raw ?? {}
   return {
@@ -29,6 +31,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): OsaurusD
     autoDetectPorts: Array.isArray(opts.autoDetectPorts)
       ? (opts.autoDetectPorts as number[])
       : DEFAULT_AUTO_DETECT_PORTS,
+    preserveContext: opts.preserveContext === true,
   }
 }
 
@@ -44,25 +47,41 @@ function hostMatches(hostname: string, baseURL: string, ports: number[]): boolea
 }
 
 /**
+ * Read the base URL from an opencode v2 provider entry.
+ *
+ * v2 moved provider options from `provider.<id>.options.baseURL` to
+ * `providers.<id>.settings.baseURL`.
+ */
+export function baseUrlOf(provider: ProviderLike | undefined): string | undefined {
+  const baseURL = provider?.settings?.baseURL
+  return typeof baseURL === "string" && baseURL.length > 0 ? baseURL : undefined
+}
+
+/**
  * Decide whether a provider should be scanned for Osaurus model info.
  *
  * Precedence:
- *   1. `options.osaurus === false` -> never
- *   2. `options.osaurus === true`  -> always
+ *   1. `settings.osaurus === false` -> never
+ *   2. `settings.osaurus === true`  -> always
  *   3. plugin `providers.include` / `providers.exclude`
  *   4. auto-detect by baseURL (port in `autoDetectPorts`, or `*.local` host)
  */
-export function isOsaurusProvider(name: string, provider: ProviderConfig, opts: OsaurusDiscoveryOptions): boolean {
-  if (provider?.options?.osaurus === false) return false
-  if (provider?.options?.osaurus === true) return true
+export function isOsaurusProvider(
+  name: string,
+  provider: ProviderLike | undefined,
+  opts: OsaurusDiscoveryOptions,
+): boolean {
+  const settings = provider?.settings
+  if (settings?.osaurus === false) return false
+  if (settings?.osaurus === true) return true
 
   const include = opts.providers?.include
   const exclude = opts.providers?.exclude
   if (exclude?.includes(name)) return false
   if (include && include.length > 0) return include.includes(name)
 
-  const baseURL = provider?.options?.baseURL
-  if (typeof baseURL !== "string" || baseURL.length === 0) return false
+  const baseURL = baseUrlOf(provider)
+  if (!baseURL) return false
   try {
     const url = new URL(baseURL)
     return hostMatches(url.hostname, baseURL, opts.autoDetectPorts ?? DEFAULT_AUTO_DETECT_PORTS)

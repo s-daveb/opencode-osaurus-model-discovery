@@ -15,12 +15,18 @@ export function getAuthFilePath(): string {
   return path.join(dataHome, "opencode", "auth.json")
 }
 
+type AuthFile = Record<string, unknown>
+
+function asAuthMap(value: unknown): Record<string, OsaurusAuth> {
+  return value && typeof value === "object" ? (value as Record<string, OsaurusAuth>) : {}
+}
+
 async function readAuthFile(): Promise<Record<string, OsaurusAuth>> {
   // opencode exposes the auth store inline for plugins invoked over RPC.
   const inline = process.env.OPENCODE_AUTH_CONTENT
   if (inline) {
     try {
-      return JSON.parse(inline) as Record<string, OsaurusAuth>
+      return asAuthMap(JSON.parse(inline))
     } catch {
       // fall through to the on-disk store
     }
@@ -28,7 +34,11 @@ async function readAuthFile(): Promise<Record<string, OsaurusAuth>> {
 
   try {
     const raw = await fs.readFile(getAuthFilePath(), "utf8")
-    return JSON.parse(raw) as Record<string, OsaurusAuth>
+    const parsed = JSON.parse(raw) as AuthFile
+    // opencode v2 writes a flat `{ <providerID>: { type, key } }` map; v1 nested
+    // everything under a `provider` key. Accept both.
+    if (parsed.provider && typeof parsed.provider === "object") return asAuthMap(parsed.provider)
+    return asAuthMap(parsed)
   } catch {
     return {}
   }

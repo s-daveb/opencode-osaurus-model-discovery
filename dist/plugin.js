@@ -9,7 +9,8 @@ function parseOptions(raw) {
     showEndpoint: typeof opts.showEndpoint === "string" ? opts.showEndpoint : undefined,
     timeoutMs: typeof opts.timeoutMs === "number" ? opts.timeoutMs : undefined,
     capabilities: opts.capabilities === true,
-    autoDetectPorts: Array.isArray(opts.autoDetectPorts) ? opts.autoDetectPorts : DEFAULT_AUTO_DETECT_PORTS
+    autoDetectPorts: Array.isArray(opts.autoDetectPorts) ? opts.autoDetectPorts : DEFAULT_AUTO_DETECT_PORTS,
+    preserveContext: opts.preserveContext === true
   };
 }
 function hostMatches(hostname, baseURL, ports) {
@@ -22,10 +23,15 @@ function hostMatches(hostname, baseURL, ports) {
   } catch {}
   return false;
 }
+function baseUrlOf(provider) {
+  const baseURL = provider?.settings?.baseURL;
+  return typeof baseURL === "string" && baseURL.length > 0 ? baseURL : undefined;
+}
 function isOsaurusProvider(name, provider, opts) {
-  if (provider?.options?.osaurus === false)
+  const settings = provider?.settings;
+  if (settings?.osaurus === false)
     return false;
-  if (provider?.options?.osaurus === true)
+  if (settings?.osaurus === true)
     return true;
   const include = opts.providers?.include;
   const exclude = opts.providers?.exclude;
@@ -33,8 +39,8 @@ function isOsaurusProvider(name, provider, opts) {
     return false;
   if (include && include.length > 0)
     return include.includes(name);
-  const baseURL = provider?.options?.baseURL;
-  if (typeof baseURL !== "string" || baseURL.length === 0)
+  const baseURL = baseUrlOf(provider);
+  if (!baseURL)
     return false;
   try {
     const url = new URL(baseURL);
@@ -53,16 +59,22 @@ function getAuthFilePath() {
   const dataHome = xdgData && xdgData.length > 0 ? xdgData : path.join(os.homedir(), ".local", "share");
   return path.join(dataHome, "opencode", "auth.json");
 }
+function asAuthMap(value) {
+  return value && typeof value === "object" ? value : {};
+}
 async function readAuthFile() {
   const inline = process.env.OPENCODE_AUTH_CONTENT;
   if (inline) {
     try {
-      return JSON.parse(inline);
+      return asAuthMap(JSON.parse(inline));
     } catch {}
   }
   try {
     const raw = await fs.readFile(getAuthFilePath(), "utf8");
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    if (parsed.provider && typeof parsed.provider === "object")
+      return asAuthMap(parsed.provider);
+    return asAuthMap(parsed);
   } catch {
     return {};
   }
@@ -75,43 +87,6 @@ async function getProviderApiKey(providerName) {
     return entry.key.trim();
   }
   return;
-}
-
-// src/merge.ts
-function mergeModelInfo(models, info, options = {}) {
-  const entry = models[info.id] ?? {};
-  const changed = [];
-  if (typeof info.context === "number" && info.context > 0 && entry.limit?.context == null) {
-    entry.limit = { context: info.context, output: entry.limit?.output ?? 0 };
-    changed.push(`limit.context=${info.context}`);
-  }
-  if (info.params.temperature != null && entry.temperature == null) {
-    entry.temperature = true;
-    changed.push("temperature");
-  }
-  if (options.capabilities) {
-    if (info.capabilities.includes("tools") && entry.tool_call == null) {
-      entry.tool_call = true;
-      changed.push("tool_call");
-    }
-    if (info.capabilities.includes("thinking") && entry.reasoning == null) {
-      entry.reasoning = true;
-      changed.push("reasoning");
-    }
-    if (info.capabilities.includes("vision")) {
-      const input = new Set(Array.isArray(entry.modalities?.input) ? entry.modalities.input : ["text"]);
-      if (!input.has("image")) {
-        input.add("image");
-        entry.modalities = { ...entry.modalities ?? {}, input: [...input] };
-        changed.push("modalities.input+=image");
-      }
-    }
-  }
-  models[info.id] = entry;
-  return { id: info.id, changed, context: info.context };
-}
-function mergeModels(models, infos, options = {}) {
-  return infos.map((info) => mergeModelInfo(models, info, options));
 }
 
 // src/osaurus.ts
@@ -200,74 +175,84 @@ async function scanModels(baseURL, apiKey, options = {}) {
 }
 
 // src/enhance.ts
-async function enhanceConfig(config, options, logger) {
-  const summary = { scanned: [] };
+async function discoverProviders(providers, options, logger) {
+  const summary = { discovered: new Map, scanned: [] };
   if (options.enabled === false) {
     logger.debug("Osaurus discovery disabled");
     return summary;
   }
-  const providers = config?.provider ?? {};
-  for (const [name, providerConfig] of Object.entries(providers)) {
-    if (!isOsaurusProvider(name, providerConfig, options))
-      continue;
-    const baseURL = providerConfig.options?.baseURL;
-    if (typeof baseURL !== "string" || baseURL.length === 0)
-      continue;
-    const apiKey = providerConfig.options?.apiKey ?? await getProviderApiKey(name);
+  await Promise.all(providers.map(async (provider) => {
+    const name = provider?.id;
+    if (!name || !isOsaurusProvider(name, provider, options))
+      return;
+    const baseURL = baseUrlOf(provider);
+    if (!baseURL)
+      return;
+    const configuredKey = provider.settings?.apiKey;
+    const apiKey = (typeof configuredKey === "string" ? configuredKey : undefined) ?? await getProviderApiKey(name);
     try {
       const infos = await scanModels(baseURL, apiKey, {
         showEndpoint: options.showEndpoint,
         timeoutMs: options.timeoutMs
       });
-      providerConfig.models = providerConfig.models ?? {};
-      const outcomes = mergeModels(providerConfig.models, infos, { capabilities: options.capabilities });
-      const contextsFound = outcomes.filter((o) => typeof o.context === "number").length;
+      summary.discovered.set(name, infos);
       summary.scanned.push({
         provider: name,
         baseURL,
         modelCount: infos.length,
-        contextsFound,
-        outcomes
+        contextsFound: infos.filter((i) => typeof i.context === "number").length
       });
       logger.info("Scanned Osaurus provider", {
         provider: name,
         models: infos.length,
-        contextsFound,
-        updated: outcomes.filter((o) => o.changed.length > 0).length
+        contextsFound: infos.filter((i) => typeof i.context === "number").length
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      summary.scanned.push({
-        provider: name,
-        baseURL,
-        modelCount: 0,
-        contextsFound: 0,
-        outcomes: [],
-        error: message
-      });
+      summary.scanned.push({ provider: name, baseURL, modelCount: 0, contextsFound: 0, error: message });
       logger.warn("Failed to scan Osaurus provider", { provider: name, baseURL, error: message });
     }
-  }
+  }));
   return summary;
 }
 
 // src/logger.ts
 var SERVICE = "osaurus-model-discovery";
-function createLogger(client) {
+var MIN_LEVEL = process.env.OSAURUS_DISCOVERY_LOG_LEVEL ?? "info";
+var ORDER = { debug: 10, info: 20, warn: 30, error: 40 };
+function render(value) {
+  if (value === null || value === undefined)
+    return "";
+  if (typeof value === "string")
+    return value;
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
+  if (value instanceof Error)
+    return value.message;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+function createLogger() {
+  const threshold = ORDER[MIN_LEVEL] ?? ORDER.info;
   const emit = (level, message, extra) => {
-    const body = { service: SERVICE, level, message, ...extra ? { extra } : {} };
-    const app = client?.app;
-    if (app && typeof app.log === "function") {
-      Promise.resolve(app.log({ body })).catch(() => {});
+    if ((ORDER[level] ?? 0) < threshold)
       return;
+    const fields = [`timestamp=${new Date().toISOString()}`, `level=${level.toUpperCase()}`, `service=${SERVICE}`];
+    for (const [key, value] of Object.entries(extra ?? {})) {
+      const rendered = render(value);
+      if (rendered !== "")
+        fields.push(`${key}=${rendered.includes(" ") ? JSON.stringify(rendered) : rendered}`);
     }
-    const line = `[${SERVICE}] ${level}: ${message}`;
+    const line = `message=${message.includes(" ") ? JSON.stringify(message) : message} ${fields.join(" ")}`;
     if (level === "error")
-      console.error(line, extra ?? "");
+      console.error(line);
     else if (level === "warn")
-      console.warn(line, extra ?? "");
+      console.warn(line);
     else
-      console.log(line, extra ?? "");
+      console.log(line);
   };
   return {
     debug: (m, e) => emit("debug", m, e),
@@ -277,25 +262,151 @@ function createLogger(client) {
   };
 }
 
-// src/plugin.ts
-var OsaurusModelDiscoveryPlugin = async (input, options) => {
-  const logger = createLogger(input?.client);
-  const opts = parseOptions(options);
-  logger.debug("Osaurus model discovery plugin initialized", { options: opts });
+// src/types.ts
+var DEFAULT_CONTEXT_LIMIT = 200000;
+var DEFAULT_OUTPUT_LIMIT = 32000;
+
+// src/merge.ts
+function capabilitiesOf(info, enabled) {
+  const input = ["text"];
+  let tools = true;
+  if (enabled) {
+    const reported = new Set(info.capabilities);
+    if (reported.size > 0) {
+      if (!reported.has("tools"))
+        tools = false;
+      if (reported.has("vision"))
+        input.push("image");
+    }
+  }
+  return { tools, input, output: ["text"] };
+}
+function buildModel(providerID, info, options = {}) {
+  const context = info.context ?? options.contextLimit ?? DEFAULT_CONTEXT_LIMIT;
   return {
-    config: async (config) => {
-      try {
-        await enhanceConfig(config, opts, logger);
-      } catch (error) {
-        logger.error("Osaurus model discovery failed", {
-          error: error instanceof Error ? error.message : String(error)
-        });
-      }
+    id: info.id,
+    modelID: info.id,
+    providerID,
+    name: info.id,
+    capabilities: capabilitiesOf(info, options.capabilities === true),
+    variants: [],
+    time: { released: 0 },
+    cost: [],
+    status: "active",
+    enabled: true,
+    limit: {
+      context,
+      output: options.outputLimit ?? DEFAULT_OUTPUT_LIMIT
     }
   };
+}
+function mergeModels(existing, discovered, providerID, options = {}) {
+  const byID = new Map;
+  for (const model of existing)
+    byID.set(model.id, model);
+  const preserve = options.preserveContext === true;
+  const outcomes = [];
+  for (const info of discovered) {
+    const current = byID.get(info.id);
+    if (!current) {
+      const model = buildModel(providerID, info, options);
+      byID.set(info.id, model);
+      outcomes.push({
+        id: info.id,
+        changed: [`limit.context=${model.limit.context}`],
+        context: info.context,
+        added: true
+      });
+      continue;
+    }
+    const changed = [];
+    if (typeof info.context === "number" && info.context > 0 && !preserve) {
+      if (current.limit?.context !== info.context) {
+        byID.set(info.id, { ...current, limit: { ...current.limit, context: info.context } });
+        changed.push(`limit.context=${info.context}`);
+      }
+    }
+    if (options.capabilities === true) {
+      const capabilities = capabilitiesOf(info, true);
+      const currentCaps = current.capabilities;
+      const differs = !!currentCaps && (currentCaps.tools !== capabilities.tools || capabilities.input.includes("image") && !currentCaps.input.includes("image"));
+      if (differs) {
+        byID.set(info.id, { ...current, capabilities: { ...capabilities } });
+        changed.push("capabilities");
+      }
+    }
+    if (changed.length > 0)
+      outcomes.push({ id: info.id, changed, context: info.context });
+  }
+  return { models: [...byID.values()], outcomes };
+}
+function mergeOptionsOf(options) {
+  return {
+    capabilities: options.capabilities === true,
+    preserveContext: options.preserveContext === true
+  };
+}
+
+// src/plugin.ts
+var plugin = {
+  id: "osaurus-model-discovery",
+  setup: async (ctx) => {
+    const logger = createLogger();
+    const options = parseOptions(ctx.options);
+    logger.debug("Osaurus model discovery plugin initialized", {
+      enabled: options.enabled,
+      timeoutMs: options.timeoutMs,
+      capabilities: options.capabilities,
+      autoDetectPorts: options.autoDetectPorts
+    });
+    if (options.enabled === false)
+      return;
+    const discovered = new Map;
+    let started = false;
+    await ctx.provider.transform((editor) => {
+      if (!started) {
+        started = true;
+        const candidates = editor.list().map((record) => record.provider);
+        (async () => {
+          try {
+            const summary = await discoverProviders(candidates, options, logger);
+            if (summary.discovered.size === 0)
+              return;
+            for (const [providerID, infos] of summary.discovered)
+              discovered.set(providerID, infos);
+            let total = 0;
+            for (const infos of discovered.values())
+              total += infos.length;
+            logger.info("Osaurus discovery complete", { providers: discovered.size, models: total });
+            await ctx.provider.reload();
+          } catch (error) {
+            logger.error("Osaurus model discovery failed", {
+              error: error instanceof Error ? error.message : String(error)
+            });
+          }
+        })();
+        return;
+      }
+      for (const [providerID, infos] of discovered) {
+        const record = editor.get(providerID);
+        if (!record)
+          continue;
+        const merged = mergeModels(record.models.values(), infos, providerID, mergeOptionsOf(options));
+        if (merged.outcomes.length === 0)
+          continue;
+        editor.models.set(providerID, merged.models);
+        logger.info("Applied Osaurus models", {
+          provider: providerID,
+          added: merged.outcomes.filter((outcome) => outcome.added).length,
+          updated: merged.outcomes.filter((outcome) => !outcome.added).length,
+          total: merged.models.length
+        });
+      }
+    });
+  }
 };
-var plugin_default = OsaurusModelDiscoveryPlugin;
+var plugin_default = plugin;
 export {
-  OsaurusModelDiscoveryPlugin,
+  plugin as OsaurusModelDiscoveryPlugin,
   plugin_default as default
 };

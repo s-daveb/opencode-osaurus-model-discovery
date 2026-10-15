@@ -1,4 +1,12 @@
-/** Minimal structured logger that works with or without the opencode client. */
+/**
+ * Structured console logger.
+ *
+ * opencode v2 removed the `app.log` client API that v1 plugins used, so log
+ * lines go to the plugin's own stdout/stderr, which opencode captures in its
+ * log. The format mirrors opencode's own so the lines stay greppable:
+ *
+ *   timestamp=<iso> level=INFO service=<name> message=<text> <extra…>
+ */
 
 export interface PluginLogger {
   debug(message: string, extra?: Record<string, unknown>): void
@@ -7,32 +15,43 @@ export interface PluginLogger {
   error(message: string, extra?: Record<string, unknown>): void
 }
 
-type ClientLike = { app?: { log?: (input: { body: LogBody }) => Promise<unknown> } }
-
-interface LogBody {
-  service: string
-  level: "debug" | "info" | "warn" | "error"
-  message: string
-  extra?: Record<string, unknown>
-}
-
 export const SERVICE = "osaurus-model-discovery"
 
-export function createLogger(client: ClientLike | undefined): PluginLogger {
-  const emit = (level: LogBody["level"], message: string, extra?: Record<string, unknown>): void => {
-    const body: LogBody = { service: SERVICE, level, message, ...(extra ? { extra } : {}) }
-    const app = client?.app
-    // Invoke on the owner (`app`) so the SDK method keeps its `this` binding,
-    // which is required because the client methods read `this._client`.
-    if (app && typeof app.log === "function") {
-      Promise.resolve(app.log({ body })).catch(() => {})
-      return
+/** Errors/warnings go to stderr so they are not confused with scan output. */
+const MIN_LEVEL = process.env.OSAURUS_DISCOVERY_LOG_LEVEL ?? "info"
+
+const ORDER: Record<string, number> = { debug: 10, info: 20, warn: 30, error: 40 }
+
+function render(value: unknown): string {
+  if (value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  if (value instanceof Error) return value.message
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+export function createLogger(): PluginLogger {
+  const threshold = ORDER[MIN_LEVEL] ?? ORDER.info
+
+  const emit = (
+    level: "debug" | "info" | "warn" | "error",
+    message: string,
+    extra?: Record<string, unknown>,
+  ): void => {
+    if ((ORDER[level] ?? 0) < threshold) return
+    const fields = [`timestamp=${new Date().toISOString()}`, `level=${level.toUpperCase()}`, `service=${SERVICE}`]
+    for (const [key, value] of Object.entries(extra ?? {})) {
+      const rendered = render(value)
+      if (rendered !== "") fields.push(`${key}=${rendered.includes(" ") ? JSON.stringify(rendered) : rendered}`)
     }
-    // Fallback to console for CLI / direct usage.
-    const line = `[${SERVICE}] ${level}: ${message}`
-    if (level === "error") console.error(line, extra ?? "")
-    else if (level === "warn") console.warn(line, extra ?? "")
-    else console.log(line, extra ?? "")
+    const line = `message=${message.includes(" ") ? JSON.stringify(message) : message} ${fields.join(" ")}`
+    if (level === "error") console.error(line)
+    else if (level === "warn") console.warn(line)
+    else console.log(line)
   }
 
   return {

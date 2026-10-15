@@ -66,6 +66,19 @@ export interface OsaurusAuth {
   key?: string
 }
 
+/*
+ * Defaults applied to models the plugin discovers.
+ *
+ * These mirror opencode's own built-in defaults for a model that has no
+ * catalog entry.
+ */
+
+/** `limit.context` used when the Osaurus server reports none. */
+export const DEFAULT_CONTEXT_LIMIT = 200_000
+
+/** `limit.output` used for newly discovered models. */
+export const DEFAULT_OUTPUT_LIMIT = 32_000
+
 /** Plugin configuration options (see README). */
 export interface OsaurusDiscoveryOptions {
   /** Master switch. Default: true. */
@@ -85,10 +98,17 @@ export interface OsaurusDiscoveryOptions {
   /** Per-request timeout in milliseconds (default 10000). */
   timeoutMs?: number
   /**
-   * Also derive capability flags (tool_call, reasoning, image modality) from
-   * the `/show` capabilities list. Default: false (only context + temperature).
+   * Also derive capability flags from the `/show` capabilities list so that
+   * newly discovered models advertise tools / image input correctly.
+   * Default: false.
    */
   capabilities?: boolean
   /** Only scan these providers if their baseURL cannot be inspected. */
   autoDetectPorts?: number[]
+  /**
+   * Keep `limit.context` already present on a model instead of refreshing it
+   * from the server. Default: false, i.e. the server value wins — that is the
+   * point of discovery, and opencode's built-in default is a 200k guess.
+   */
+  preserveContext?: boolean
 }
