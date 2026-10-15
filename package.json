@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-osaurus-model-discovery",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "OpenCode v2 plugin that discovers Osaurus model context limits and capabilities from the /v1/models and /show endpoints.",
   "type": "module",
   "main": "./dist/index.js",
@@ -26,7 +26,7 @@
   "scripts": {
     "compile": "tsc && bun run bundle",
     "bundle": "bun build src/plugin.ts --target=node --format=esm --outfile=dist/plugin.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.check.json",
     "test": "bun test",
     "scan": "node --experimental-strip-types src/cli.ts",
     "prepublishOnly": "npm run compile"

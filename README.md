@@ -9,7 +9,12 @@ response: the model's real context length and default sampling parameters live
 behind `POST /show`. This plugin queries both endpoints and contributes the
 results as opencode models.
 
-**Requires opencode v2** (`>=2.0.0`). For opencode v1, use `v0.1.2`.
+**Requires opencode `>=2.0.30`.** For opencode v1, use `v0.1.2`.
+
+> **Version note.** `v0.2.0` through `v0.2.4` discover models but do **not**
+> attach them: they used the provider transform, whose editor never carries
+> config-defined providers at registration time. They are non-functional for
+> discovery. Use `v0.3.0` or newer.
 
 ## Status: alpha
 
@@ -39,8 +44,9 @@ The `/show` payload looks like:
 ```
 
 Models the server serves but your config does not declare are **added**, so a
-newly installed Osaurus model shows up in `/models` without editing any config.
-This is what makes your default `model` resolve even when it was never listed.
+newly installed Osaurus model shows up in the model list without editing any
+config. This is what makes a default `model` entry resolve even when it was
+never listed.
 
 ## Install
 
@@ -52,7 +58,7 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.2.0",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.3.1",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -62,25 +68,25 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.2.0" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.3.1" -g
 ```
 
-`#v0.2.0` is a Git tag; pin a specific release by changing it. New releases get
+`#v0.3.1` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
 
 ### Migrating from `v0.1.x` (opencode v1)
 
-opencode v2 replaced the plugin config format. Two changes are required:
+opencode v2 replaced the plugin config format:
 
 ```diff
 - "plugin": [[ "<spec>", { "timeoutMs": 1500 }]]
 + "plugins": [{ "package": "<spec>", "options": { "timeoutMs": 1500 } }]
 ```
 
-The plugin itself also changed: v2 requires the default export to be a
+The plugin implementation changed too — v2 requires the default export to be a
 definition object with an `id` and a `setup` function, where v1 took a bare
-function. A v1 build under opencode v2 fails with
-`Plugin must export a default definition with an id and an effect or setup function`.
+function. See the
+[v2 plugin migration guide](https://opencode.ai/v2/docs/build/plugins/migrate-v1/).
 
 ### Provider detection
 
@@ -100,7 +106,7 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `enabled`           | `boolean`  | `true`   | Master switch. |
 | `timeoutMs`         | `number`   | `10000`  | Per-request timeout. |
 | `capabilities`      | `boolean`  | `false`  | Also derive `tools` / image-input capability flags from `/show`. |
-| `preserveContext`   | `boolean`  | `false`  | Keep a `limit.context` the model already has instead of refreshing it. |
+| `preserveContext`   | `boolean`  | `false`  | Write no `limit.context` at all, leaving opencode's value in place. |
 | `providers.include` | `string[]` | —        | Only scan these provider ids. |
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
 | `showEndpoint`      | `string`   | `/show`  | Path appended to `baseURL` for the show call. |
@@ -109,13 +115,12 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 > **`preserveContext`** — opencode gives every model a default `limit.context`
 > of 200 000, which is a guess. By default the plugin replaces it with the value
 > the server reports, because that is the entire point of discovery. Set
-> `preserveContext: true` if you deliberately configured a limit and want it
-> left alone.
+> `preserveContext: true` to leave limits entirely alone.
 
 ### Logging
 
 opencode v2 dropped the `app.log` client API that v1 plugins used, so the plugin
-writes to stdout/stderr, which opencode captures in its own log. Set
+writes to stderr, which opencode captures in its own log. Set
 `OSAURUS_DISCOVERY_LOG_LEVEL=debug` for verbose output.
 
 ## Authentication
@@ -159,14 +164,39 @@ Sample output:
   raptor-0.6-4b-jang_6m   1048576  temp=1    top_p=0.95  top_k=-1   completion,tools,thinking
 ```
 
-## How merging works
+## How it works
 
-- **`limit.context` is refreshed** from the server for every model it reports a
-  context for. See `preserveContext` above.
-- **Undeclared models are added**, built as complete entries with `limit.output`
-  defaulting to 32 000.
-- **Everything else opencode already resolved is preserved** — variants, cost,
-  status, `enabled`, and any model your config declared explicitly.
+Discovery is a single **model transform**:
+
+```ts
+await ctx.model.transform((editor) => {
+  for (const [providerID, perModel] of patches) {
+    for (const [modelID, patch] of perModel) {
+      editor.update(providerID, modelID, (model) => {
+        model.limit.context = patch.context
+      })
+    }
+  }
+})
+```
+
+The model domain's `update` materialises a model that does not exist yet, as
+long as its provider is available — that is how undeclared models get added
+without the plugin constructing a whole `Model.Info`. It is also the documented
+destination for the v1 `config` and `provider` hooks.
+
+Because transforms must stay synchronous and replayable, all the network work
+happens in `setup` and the results are captured in a closure. The first pass
+already carries them, so nothing is ever reloaded.
+
+Semantics:
+
+- **`limit.context` is refreshed** from the server for every model that reports
+  one. See `preserveContext` above.
+- **Every discovered model is materialised**, including ones whose `/show`
+  returned nothing — those keep opencode's own default.
+- **Everything opencode already resolved is preserved** — variants, cost,
+  status, `enabled`, and anything the config declared explicitly.
 - Capability flags are only touched when `capabilities: true`.
 
 ## Programmatic use
@@ -184,7 +214,7 @@ for (const info of infos) {
 
 ```sh
 npm install
-npm run typecheck   # tsc --noEmit
+npm run typecheck   # tsc --noEmit, covers src/ and test/
 npm test            # bun test, spins up a fake Osaurus host
 npm run compile     # tsc + bun build -> single-file dist/plugin.js
 ```
@@ -207,17 +237,17 @@ npm run compile     # tsc + bun build -> single-file dist/plugin.js
 ```
 src/
   index.ts    Public exports
-  plugin.ts   OpenCode v2 plugin entry (id + setup, provider transform)
+  plugin.ts   OpenCode v2 plugin entry (id + setup, model transform)
   enhance.ts  Orchestrates scanning across providers
   osaurus.ts  /models + /show client and /show parsing
-  merge.ts    Model merge / construction against opencode's Model.Info
+  merge.ts    What discovery wants to write onto a model
   auth.ts     Reads ~/.local/share/opencode/auth.json (v1 + v2 shapes)
   config.ts   Options parsing + provider detection
   jsonc.ts    Tolerant JSONC parser (comments, trailing commas)
   logger.ts   Structured console logger
   cli.ts      Standalone read-only scanner
 test/
-  plugin.test.ts  Drives the plugin through the v2 transform lifecycle
+  plugin.test.ts  Drives the plugin through the v2 model transform lifecycle
 ```
 
 ## License
