@@ -247,12 +247,7 @@ function createLogger() {
         fields.push(`${key}=${rendered.includes(" ") ? JSON.stringify(rendered) : rendered}`);
     }
     const line = `message=${message.includes(" ") ? JSON.stringify(message) : message} ${fields.join(" ")}`;
-    if (level === "error")
-      console.error(line);
-    else if (level === "warn")
-      console.warn(line);
-    else
-      console.log(line);
+    console.error(line);
   };
   return {
     debug: (m, e) => emit("debug", m, e),
@@ -362,16 +357,16 @@ var plugin = {
     if (options.enabled === false)
       return;
     const discovered = new Map;
-    let started = false;
+    const attempted = new Set;
     await ctx.provider.transform((editor) => {
-      if (!started) {
-        started = true;
-        const candidates = editor.list().map((record) => record.provider);
+      const pending = editor.list().map((record) => record.provider).filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
+      if (pending.length > 0) {
+        for (const provider of pending)
+          attempted.add(provider.id);
+        logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") });
         (async () => {
           try {
-            const summary = await discoverProviders(candidates, options, logger);
-            if (summary.discovered.size === 0)
-              return;
+            const summary = await discoverProviders(pending, options, logger);
             for (const [providerID, infos] of summary.discovered)
               discovered.set(providerID, infos);
             let total = 0;
@@ -385,7 +380,6 @@ var plugin = {
             });
           }
         })();
-        return;
       }
       for (const [providerID, infos] of discovered) {
         const record = editor.get(providerID);

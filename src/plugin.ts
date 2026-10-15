@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { parseOptions } from "./config.js"
+import { isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
 import { discoverProviders } from "./enhance.js"
 import { createLogger } from "./logger.js"
 import { mergeModels, mergeOptionsOf } from "./merge.js"
@@ -19,10 +19,15 @@ import type { OsaurusModelInfo } from "./types.js"
  *   }
  *
  * opencode v2 requires the default export to be a definition object carrying an
- * `id` and a `setup` function; v1 took a bare plugin function. Provider
- * templates are only readable from inside a transform callback, so we snapshot
- * them synchronously on the first run, scan the Osaurus hosts out of band, and
- * then reload the provider domain so the transform re-runs with the results.
+ * `id` and a `setup` function; v1 took a bare plugin function. Models are
+ * contributed through a provider transform, which is the only place provider
+ * templates are readable.
+ *
+ * The provider list fills in progressively as opencode resolves providers: an
+ * early pass can see catalog providers while the config-defined ones (the usual
+ * Osaurus hosts) only appear on a later one. Discovery therefore runs on every
+ * pass, scanning each Osaurus provider at most once, and each completed scan
+ * reloads the provider domain so the transform runs again with a fuller list.
  */
 const plugin: Plugin.Plugin = {
   id: "osaurus-model-discovery",
@@ -41,23 +46,34 @@ const plugin: Plugin.Plugin = {
     if (options.enabled === false) return
 
     const discovered = new Map<string, OsaurusModelInfo[]>()
-    let started = false
+    const attempted = new Set<string>()
 
     await ctx.provider.transform((editor) => {
-      if (!started) {
-        started = true
-        const candidates = editor.list().map((record) => record.provider)
+      const pending = editor
+        .list()
+        .map((record) => record.provider as unknown as ProviderLike)
+        .filter(
+          (provider) =>
+            !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options),
+        )
+
+      if (pending.length > 0) {
+        for (const provider of pending) attempted.add(provider.id!)
+        logger.debug("Scanning Osaurus providers", { providers: pending.map((provider) => provider.id).join(",") })
 
         void (async () => {
           try {
-            const summary = await discoverProviders(candidates, options, logger)
-            if (summary.discovered.size === 0) return
+            const summary = await discoverProviders(pending, options, logger)
             for (const [providerID, infos] of summary.discovered) discovered.set(providerID, infos)
 
             let total = 0
             for (const infos of discovered.values()) total += infos.length
             logger.info("Osaurus discovery complete", { providers: discovered.size, models: total })
 
+            // Reload unconditionally: a later pass may reveal providers that
+            // were not in the list when this scan started, and the reload is
+            // what re-runs this transform. `attempted` bounds it to one scan
+            // per provider, so this settles.
             await ctx.provider.reload()
           } catch (error) {
             logger.error("Osaurus model discovery failed", {
@@ -65,8 +81,6 @@ const plugin: Plugin.Plugin = {
             })
           }
         })()
-
-        return
       }
 
       for (const [providerID, infos] of discovered) {

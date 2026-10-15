@@ -49,9 +49,9 @@ export function createLogger(): PluginLogger {
       if (rendered !== "") fields.push(`${key}=${rendered.includes(" ") ? JSON.stringify(rendered) : rendered}`)
     }
     const line = `message=${message.includes(" ") ? JSON.stringify(message) : message} ${fields.join(" ")}`
-    if (level === "error") console.error(line)
-    else if (level === "warn") console.warn(line)
-    else console.log(line)
+    // Everything goes to stderr: opencode captures the plugin's stderr into its
+    // log, while stdout is reserved for the CLI's own output.
+    console.error(line)
   }
 
   return {

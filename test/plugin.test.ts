@@ -191,6 +191,34 @@ describe("osaurus model discovery (opencode v2 plugin)", () => {
     expect(byId.get("raptor-0.6-4b-jang_6m")!.capabilities.tools).toBe(true)
   })
 
+  test("picks up Osaurus providers that only appear on a later pass", async () => {
+    // opencode fills the provider list in progressively: an early transform pass
+    // can see catalog providers while the config-defined ones show up later.
+    const late = osaurusProvider("host2", host.baseURL)
+    let revealed = false
+
+    const { ctx, editor, transforms, applied } = harness([late], new Map())
+    const originalList = editor.list.bind(editor)
+    const originalGet = editor.get.bind(editor)
+    editor.list = () => (revealed ? originalList() : [])
+    editor.get = (providerID: string) => (revealed ? originalGet(providerID) : undefined)
+
+    const register = ctx.provider.transform
+    ctx.provider.transform = async (fn: (editor: unknown) => void) => {
+      await register(fn)
+      // The config-defined provider only lands after the first pass.
+      revealed = true
+      transforms[0](editor)
+    }
+
+    await plugin.setup(ctx as never)
+    await waitFor(() => applied.has("host2"))
+
+    expect(applied.has("host1")).toBe(false)
+    const byId = new Map(applied.get("host2")!.map((model) => [model.id, model]))
+    expect(byId.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(524_288)
+  })
+
   test("skips providers that are not Osaurus-backed", async () => {
     const providers = [
       osaurusProvider("host1", host.baseURL),
