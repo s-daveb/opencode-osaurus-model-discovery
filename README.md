@@ -40,15 +40,38 @@ The `/show` payload looks like:
 
 ## Install
 
-```sh
-npm install
-npm run build
+Install straight from Git. opencode clones the repo (build scripts are **not**
+run) and loads the committed, self-contained bundle `dist/plugin.js`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    [
+      "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.1.2",
+      { "enabled": true }
+    ]
+  ]
+}
 ```
 
-## Use as an OpenCode plugin
+Or let the CLI add it for you (writes the same tuple):
 
-Build first, then point the plugin array at the **built** entrypoint
-`dist/plugin.js` using an absolute `file://` URL:
+```sh
+opencode plugin "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.1.2" -g
+```
+
+The tuple form `[spec, options]` passes plugin options (see below). `#v0.1.2` is
+a Git tag; pin a specific release by changing it.
+
+### From a local checkout
+
+```sh
+npm install
+npm run compile   # tsc + bun build -> single-file dist/plugin.js
+```
+
+Then reference the built entrypoint by absolute path:
 
 ```jsonc
 {
@@ -62,14 +85,18 @@ Build first, then point the plugin array at the **built** entrypoint
 }
 ```
 
-The tuple form `[spec, options]` passes plugin options (see below).
-
 > **Why `dist/plugin.js` and not the project root?** opencode imports every
 > export of the referenced module and requires each to be a function. The
 > package root resolves to `dist/index.js`, which also exports non-function
-> values and therefore fails to load. `dist/plugin.js` exports only the plugin.
-> The package also declares an `"./server"` export pointing at `dist/plugin.js`,
-> so installing by package name or directory works too.
+> values and therefore fails to load. `dist/plugin.js` is a single bundled file
+> that exports only the plugin. The package also declares an `"./server"` export
+> pointing at `dist/plugin.js`, so installing by package name or Git works too.
+>
+> **Why no `build`/`prepare` script?** When opencode installs a plugin from Git,
+> its installer runs a dependency "prepare" step for packages that declare a
+> `build`, `prepare`, or similar lifecycle script. The committed bundle means no
+> build is needed at install time, so the build task is intentionally named
+> `compile` to skip that step. Rebuild only for local development.
 
 On startup the plugin hooks the `config` event and injects limits in-memory.
 You do **not** need to hand-write `limit.context` values — they are fetched
