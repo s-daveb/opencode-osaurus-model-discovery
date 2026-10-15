@@ -9,12 +9,14 @@ response: the model's real context length and default sampling parameters live
 behind `POST /show`. This plugin queries both endpoints and contributes the
 results as opencode models.
 
-**Requires opencode v2.** Verified against `2.0.30`. For opencode v1, use `v0.1.2`.
+**Requires opencode v2.** Verified against `2.0.30`. There is no opencode v1
+release of this plugin — earlier `v0.x` tags predate the v2 plugin contract and
+have been removed.
 
-> **Version note.** `v0.2.0` through `v0.2.4` discover models but do **not**
-> attach them: they used the provider transform, whose editor never carries
-> config-defined providers at registration time. They are non-functional for
-> discovery. Use `v0.3.0` or newer.
+> **Version note.** This is the first supported release, `v1.0.0`. Some `v0.2.x`
+> tags existed that discovered models but never attached them (they used the
+> provider transform, whose editor does not carry config-defined providers).
+> Those tags are gone; the history explaining why is kept in the commit log.
 
 ## Status: alpha
 
@@ -58,7 +60,7 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.3.1",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.0.0",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -68,13 +70,13 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v0.3.1" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.0.0" -g
 ```
 
-`#v0.3.1` is a Git tag; pin a specific release by changing it. New releases get
+`#v1.0.0` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
 
-### Migrating from `v0.1.x` (opencode v1)
+### Migrating from a v1-era config (opencode v1)
 
 opencode v2 replaced the plugin config format:
 
