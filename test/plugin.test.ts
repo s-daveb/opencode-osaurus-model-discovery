@@ -98,6 +98,9 @@ function harness(options: {
   }
 
   const transforms: Array<(editor: unknown) => void> = []
+  const commandTransforms: Array<(editor: unknown) => void> = []
+  const commands = new Map<string, any>()
+  const prompts: string[] = []
   let reloads = 0
   let writes = 0
 
@@ -158,30 +161,70 @@ function harness(options: {
       transform: async (fn: (editor: unknown) => void) => {
         transforms.push(fn)
       },
+      list: async () => ({
+        data: [...state].flatMap(([providerID, per]) =>
+          [...per].map(([modelID, model]) => ({
+            id: modelID,
+            providerID,
+            limit: model.limit,
+          })),
+        ),
+      }),
       reload: async () => {
         reloads++
         runTransforms()
       },
     },
+    command: {
+      transform: async (fn: (editor: unknown) => void) => {
+        commandTransforms.push(fn)
+      },
+    },
+    session: {
+      prompt: async (input: { text: string }) => {
+        prompts.push(input.text)
+        return {}
+      },
+    },
+  }
+
+  const runCommandTransforms = () => {
+    const editor = { add: (definition: any) => commands.set(definition.name, definition) }
+    for (const transform of commandTransforms) transform(editor)
   }
 
   return {
     ctx,
     state,
+    commands,
+    prompts,
     get reloads() {
       return reloads
     },
     models(providerID: string) {
       return state.get(providerID) ?? new Map<string, any>()
     },
+    /** Run a registered command and return the text it printed. */
+    async runCommand(name: string): Promise<string> {
+      const definition = commands.get(name)
+      if (!definition) throw new Error(`command not registered: ${name}`)
+      prompts.length = 0
+      await definition.execute({ sessionID: "ses_test", prompt: { text: name }, delivery: "steer" })
+      return prompts.join("\n")
+    },
     /**
      * What opencode does: load plugins, then replay the model transforms.
      * The plugin may kick off a second scan and reload, so wait for the
      * editor to stop changing rather than assuming one pass is enough.
      */
+    async setup() {
+      await plugin.setup(ctx as never)
+      runCommandTransforms()
+    },
     async run() {
       await plugin.setup(ctx as never)
       runTransforms()
+      runCommandTransforms()
       await settle()
       return state
     },
@@ -206,6 +249,7 @@ function harness(options: {
 }
 
 let host: { baseURL: string; port: number; close: () => Promise<void> }
+let host1BaseURL: string
 
 beforeAll(async () => {
   host = await startFakeOsaurus({
@@ -214,6 +258,7 @@ beforeAll(async () => {
     foundation: { context: 16_384 },
     "broken-model": {},
   })
+  host1BaseURL = host.baseURL
 })
 
 afterAll(async () => {
@@ -286,6 +331,96 @@ describe("endpoints", () => {
     expect(infos[0].context).toBe(4096)
 
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+})
+
+describe("report commands", () => {
+  test("/osaurus-model-discovery reports each host, its ids and contexts", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-discovery")
+
+    expect(out).toContain("Osaurus model discovery")
+    expect(out).toContain(host1BaseURL)
+    expect(out).toContain("raptor-0.6-4b-jang_6m")
+    expect(out).toContain("524288")
+    expect(out).toContain("provider(s) attempted")
+    expect(out).toContain("4 model(s) detected")
+    // foundation reports no context on the fake host.
+    expect(out).toContain("foundation")
+  })
+
+  test("/osaurus-model-discovery names a failing host and keeps scanning the rest", async () => {
+    const h = harness({
+      inventory: [
+        osaurusProvider("host1", host.baseURL),
+        // Forced via settings.osaurus so it is detected, then nothing is
+        // listening on port 1, so the scan fails.
+        { ...osaurusProvider("host2", "http://127.0.0.1:1/v1"), settings: { baseURL: "http://127.0.0.1:1/v1", osaurus: true } },
+      ],
+    })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-discovery")
+    expect(out).toContain("host2")
+    expect(out).toContain("FAILED")
+    expect(out).toMatch(/\d+ failed\./)
+    // host1 still reported despite host2 failing.
+    expect(out).toContain("raptor-0.6-4b-jang_6m")
+  })
+
+  test("/osaurus-model-info shows context, output and where each came from", async () => {
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      // Only this one is declared in config; the rest are created by discovery.
+      models: new Map([["ornith-1.5-9b-mxfp8", resolvedModel("host1", "ornith-1.5-9b-mxfp8", 200_000)]]),
+    })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-info")
+
+    expect(out).toContain("Osaurus models in opencode")
+    expect(out).toContain("limit.context")
+    expect(out).toContain("limit.output")
+    expect(out).toContain("524288") // effective context, refreshed from /show
+    expect(out).toContain("32768") // raptor, added by discovery
+    expect(out).toContain("32000") // opencode's default output
+    expect(out).toContain("declared in config")
+    expect(out).toContain("added by discovery")
+    expect(out).toContain("never discovered from Osaurus")
+  })
+
+  test("/osaurus-model-info reports detected models that are not available", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    // Simulate a model the config disables: opencode omits it entirely.
+    h.state.get("host1")?.delete("foundation")
+
+    const out = await h.runCommand("osaurus-model-info")
+    expect(out).toContain("Detected but not available")
+    expect(out).toContain("host1/foundation")
+  })
+
+  test("/osaurus-model-info flags a context that drifted from what /show reported", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    const per = h.state.get("host1")!
+    const raptor = per.get("raptor-0.6-4b-jang_6m")!
+    per.set("raptor-0.6-4b-jang_6m", { ...raptor, limit: { ...raptor.limit, context: 4096 } })
+
+    const out = await h.runCommand("osaurus-model-info")
+    expect(out).toContain("MISMATCH")
+    expect(out).toContain("differs from what /show reported")
+  })
+
+  test("reports are safe when nothing was scanned", async () => {
+    const h = harness({ inventory: [] })
+    await h.setup()
+
+    expect(await h.runCommand("osaurus-model-discovery")).toContain("No Osaurus-backed providers were found")
   })
 })
 

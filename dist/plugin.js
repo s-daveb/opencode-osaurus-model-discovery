@@ -315,6 +315,139 @@ function mergeOptionsOf(options) {
   };
 }
 
+// src/report.ts
+var MISSING = "-";
+function table(headers, rows) {
+  const widths = headers.map((header, column) => Math.max(header.length, ...rows.map((row) => (row[column] ?? "").length), 0));
+  const render = (cells) => cells.map((cell, column) => (cell ?? "").padEnd(widths[column])).join("  ").trimEnd();
+  return [render(headers), widths.map((width) => "-".repeat(width)).join("  "), ...rows.map(render)].join(`
+`);
+}
+function num(value) {
+  return typeof value === "number" && Number.isFinite(value) ? String(value) : MISSING;
+}
+function when(scannedAt) {
+  return scannedAt ? ` — scanned ${scannedAt.toISOString()}` : "";
+}
+function providerHeading(summary) {
+  if (summary.error)
+    return `=== ${summary.provider}  ${summary.baseURL}  FAILED: ${summary.error} ===`;
+  return `=== ${summary.provider}  ${summary.baseURL}  ${summary.modelCount} models / ${summary.contextsFound} contexts ===`;
+}
+function renderDiscovery(state) {
+  const lines = [`Osaurus model discovery${when(state.scannedAt)}`, ""];
+  if (state.scanned.length === 0) {
+    lines.push("No Osaurus-backed providers were found, so nothing was scanned.");
+    lines.push("");
+    lines.push("A provider qualifies when its baseURL host ends in .local, its port is in");
+    lines.push("autoDetectPorts (default [1337]), or settings.osaurus is true.");
+    return lines.join(`
+`);
+  }
+  let totalModels = 0;
+  let totalContexts = 0;
+  let failed = 0;
+  for (const summary of [...state.scanned].sort((a, b) => a.provider.localeCompare(b.provider))) {
+    lines.push(providerHeading(summary));
+    lines.push("");
+    if (summary.error) {
+      failed++;
+      lines.push("  no models could be read from this host");
+      lines.push("");
+      continue;
+    }
+    const infos = state.discovered.get(summary.provider) ?? [];
+    totalModels += infos.length;
+    totalContexts += infos.filter((info) => typeof info.context === "number").length;
+    lines.push(table(["model", "context", "temperature", "top_p", "top_k", "capabilities"], [...infos].sort((a, b) => a.id.localeCompare(b.id)).map((info) => [
+      info.id,
+      num(info.context),
+      num(info.params.temperature),
+      num(info.params.top_p),
+      num(info.params.top_k),
+      info.capabilities.join(",") || MISSING
+    ])));
+    lines.push("");
+  }
+  lines.push(`${state.scanned.length} provider(s) attempted, ${totalModels} model(s) detected, ${totalContexts} with a context.` + (failed > 0 ? ` ${failed} failed.` : ""));
+  return lines.join(`
+`);
+}
+function renderInfo(state, models) {
+  const lines = [`Osaurus models in opencode${when(state.scannedAt)}`, ""];
+  if (models.length === 0) {
+    lines.push("opencode reports no models. Check that the provider is allowed by a `provider.use` policy.");
+    return lines.join(`
+`);
+  }
+  const osaurus = new Set;
+  for (const [providerID, infos] of state.discovered)
+    for (const info of infos)
+      osaurus.add(`${providerID}/${info.id}`);
+  const detectedContext = new Map;
+  for (const [providerID, infos] of state.discovered) {
+    for (const info of infos) {
+      if (typeof info.context === "number")
+        detectedContext.set(`${providerID}/${info.id}`, info.context);
+    }
+  }
+  const rows = [];
+  const unavailable = [];
+  let added = 0;
+  let configured = 0;
+  const sorted = [...models].sort((a, b) => a.providerID.localeCompare(b.providerID) || a.id.localeCompare(b.id));
+  for (const model of sorted) {
+    const key = `${model.providerID}/${model.id}`;
+    if (!osaurus.has(key))
+      continue;
+    const detected = detectedContext.get(key);
+    const effective = model.limit?.context;
+    const isAdded = state.added.has(key);
+    if (isAdded)
+      added++;
+    else
+      configured++;
+    const drifted = detected != null && effective != null && detected !== effective;
+    const state_ = drifted ? "MISMATCH" : isAdded ? "added by discovery" : "declared in config";
+    rows.push([
+      model.providerID,
+      model.id,
+      num(effective),
+      num(model.limit?.output),
+      state_
+    ]);
+  }
+  for (const key of osaurus) {
+    const [providerID, modelID] = key.split("/");
+    if (rows.some((row) => row[0] === providerID && row[1] === modelID))
+      continue;
+    unavailable.push(`${providerID}/${modelID}`);
+  }
+  if (rows.length === 0) {
+    lines.push("None of the detected models are currently available in opencode.");
+  } else {
+    lines.push(table(["provider", "model", "limit.context", "limit.output", "state"], rows));
+  }
+  lines.push("");
+  lines.push(`${rows.length} model(s): ${added} added by discovery, ${configured} declared in config.`);
+  if (unavailable.length > 0) {
+    lines.push("");
+    lines.push(`Detected but not available (${unavailable.length}):`);
+    for (const key of unavailable.sort())
+      lines.push(`  ${key}`);
+  }
+  const drift = rows.filter((row) => row[4] === "MISMATCH");
+  if (drift.length > 0) {
+    lines.push("");
+    lines.push(`MISMATCH: ${drift.length} model(s) hold a context that differs from what /show reported.`);
+  }
+  lines.push("");
+  lines.push("limit.context is read from the host's /show response.");
+  lines.push("limit.output is opencode's own default (32000) and is never discovered from Osaurus.");
+  return lines.join(`
+`);
+}
+
 // src/plugin.ts
 var plugin = {
   id: "osaurus-model-discovery",
@@ -331,6 +464,11 @@ var plugin = {
       return;
     const patches = new Map;
     const attempted = new Set;
+    const added = new Set;
+    const discovered = new Map;
+    const scanned = [];
+    let scannedAt;
+    const reportState = () => ({ scanned, discovered, added, scannedAt });
     const scan = async (candidates) => {
       const pending = candidates.filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
       if (pending.length === 0)
@@ -342,7 +480,10 @@ var plugin = {
       });
       const summary = await discoverProviders(pending, options, logger);
       const mergeOptions = mergeOptionsOf(options);
+      scanned.push(...summary.scanned);
+      scannedAt = new Date;
       for (const [providerID, infos] of summary.discovered) {
+        discovered.set(providerID, infos);
         const perProvider = patchesFor(infos, mergeOptions);
         if (perProvider.size > 0)
           patches.set(providerID, perProvider);
@@ -369,6 +510,8 @@ var plugin = {
       for (const [providerID, perProvider] of patches) {
         let updated = 0;
         for (const [modelID, patch] of perProvider) {
+          if (!editor.get(providerID, modelID))
+            added.add(`${providerID}/${modelID}`);
           editor.update(providerID, modelID, (model) => {
             if (applyPatch(model, patch).length > 0)
               updated++;
@@ -391,6 +534,33 @@ var plugin = {
           });
         }
       })();
+    });
+    await ctx.command.transform((editor) => {
+      editor.add({
+        name: "osaurus-model-discovery",
+        description: "Show what Osaurus model discovery detected on each host",
+        execute: async ({ sessionID, prompt, delivery }) => {
+          await ctx.session.prompt({
+            ...prompt,
+            sessionID,
+            text: renderDiscovery(reportState()),
+            delivery
+          });
+        }
+      });
+      editor.add({
+        name: "osaurus-model-info",
+        description: "Show the model limits opencode holds for Osaurus providers",
+        execute: async ({ sessionID, prompt, delivery }) => {
+          const listed = await ctx.model.list();
+          await ctx.session.prompt({
+            ...prompt,
+            sessionID,
+            text: renderInfo(reportState(), listed?.data ?? []),
+            delivery
+          });
+        }
+      });
     });
   }
 };

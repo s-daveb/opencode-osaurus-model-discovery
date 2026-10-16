@@ -182,6 +182,52 @@ Sample output:
   raptor-0.6-4b-jang_6m   1048576  temp=1    top_p=0.95  top_k=-1   completion,tools,thinking
 ```
 
+## Session commands
+
+Two slash commands are registered wherever the plugin loads:
+
+- **`/osaurus-model-discovery`** — what the plugin detected: every host it
+  tried, what `/models` listed, and what `/show` reported for each model
+  (context, sampling parameters, capabilities). Failing hosts are named with the
+  reason.
+- **`/osaurus-model-info`** — what opencode actually holds after discovery:
+  `limit.context`, `limit.output`, and whether each model was declared in your
+  config or created by discovery.
+
+```
+Osaurus models in opencode — scanned 2026-10-16T09:00:00.000Z
+
+provider  model                  limit.context  limit.output  state
+--------  ---------------------  -------------  ------------  ------------------
+host1     ornith-1.5-9b-mxfp8    262144         32000         declared in config
+host1     raptor-0.6-4b-jang_6m  1048576        32000         added by discovery
+
+2 model(s): 1 added by discovery, 1 declared in config.
+
+Detected but not available (1):
+  host1/foundation
+
+limit.context is read from the host's /show response.
+limit.output is opencode's own default (32000) and is never discovered from Osaurus.
+```
+
+Two details worth knowing:
+
+- **`limit.output` is never discovered.** Osaurus does not report one, so the
+  value is opencode's own default, applied when `editor.update` materialises a
+  model. The report says so rather than implying it came from the host.
+- **"Detected but not available"** lists models the host serves that opencode
+  does not expose — typically because a `disabled` flag in your config hides
+  them. opencode omits disabled models from its list entirely rather than
+  reporting them with a flag.
+
+A model whose effective `limit.context` differs from what `/show` reported is
+flagged `MISMATCH`, which is the row worth watching if you change a host's
+models.
+
+Both commands report the last scan, captured during server start. They do not
+re-query the hosts.
+
 ## How it works
 
 Discovery is a single **model transform**:
@@ -259,6 +305,7 @@ src/
   enhance.ts  Orchestrates scanning across providers
   osaurus.ts  /models + /show client and /show parsing
   merge.ts    What discovery wants to write onto a model
+  report.ts   Renders the two session-command reports
   auth.ts     Reads ~/.local/share/opencode/auth.json (v1 + v2 shapes)
   config.ts   Options parsing + provider detection
   jsonc.ts    Tolerant JSONC parser (comments, trailing commas)

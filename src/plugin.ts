@@ -1,8 +1,9 @@
 import type { Model, Plugin } from "@opencode/plugin"
 import { isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
-import { discoverProviders } from "./enhance.js"
+import { discoverProviders, type ProviderScanSummary } from "./enhance.js"
 import { createLogger } from "./logger.js"
 import { applyPatch, mergeOptionsOf, patchesFor, type ModelPatch } from "./merge.js"
+import { renderDiscovery, renderInfo, type EffectiveModel, type ReportState } from "./report.js"
 import type { OsaurusModelInfo } from "./types.js"
 
 /**
@@ -49,6 +50,15 @@ const plugin: Plugin.Plugin = {
     /** providerID -> modelID -> what discovery wants written. */
     const patches = new Map<string, Map<string, ModelPatch>>()
     const attempted = new Set<string>()
+    /** `<providerID>/<modelID>` for models discovery had to create from scratch. */
+    const added = new Set<string>()
+    /** What `/models` + `/show` returned, keyed by provider ID. */
+    const discovered = new Map<string, OsaurusModelInfo[]>()
+    /** One entry per provider attempted, successful or not, for the report. */
+    const scanned: ProviderScanSummary[] = []
+    let scannedAt: Date | undefined
+
+    const reportState = (): ReportState => ({ scanned, discovered, added, scannedAt })
 
     const scan = async (candidates: readonly ProviderLike[]): Promise<number> => {
       const pending = candidates.filter(
@@ -64,7 +74,10 @@ const plugin: Plugin.Plugin = {
 
       const summary = await discoverProviders(pending, options, logger)
       const mergeOptions = mergeOptionsOf(options)
+      scanned.push(...summary.scanned)
+      scannedAt = new Date()
       for (const [providerID, infos] of summary.discovered) {
+        discovered.set(providerID, infos)
         const perProvider = patchesFor(infos, mergeOptions)
         if (perProvider.size > 0) patches.set(providerID, perProvider)
       }
@@ -95,8 +108,11 @@ const plugin: Plugin.Plugin = {
       for (const [providerID, perProvider] of patches) {
         let updated = 0
         for (const [modelID, patch] of perProvider) {
-          // `editor.update` materialises the model when it does not exist yet,
-          // so every entry here results in the model being present.
+          // Recorded before the update: `editor.update` materialises the model
+          // when it does not exist yet, so this is the only chance to tell a
+          // model discovery created from one the config already declared.
+          if (!editor.get(providerID, modelID)) added.add(`${providerID}/${modelID}`)
+
           editor.update(providerID, modelID, (model) => {
             if (applyPatch(model as unknown as Record<string, unknown>, patch).length > 0) updated++
           })
@@ -124,6 +140,37 @@ const plugin: Plugin.Plugin = {
           })
         }
       })()
+    })
+
+    // Session commands for inspecting what the plugin found and what opencode
+    // ended up holding. Both render from the same state the transform writes.
+    await ctx.command.transform((editor) => {
+      editor.add({
+        name: "osaurus-model-discovery",
+        description: "Show what Osaurus model discovery detected on each host",
+        execute: async ({ sessionID, prompt, delivery }) => {
+          await ctx.session.prompt({
+            ...prompt,
+            sessionID,
+            text: renderDiscovery(reportState()),
+            delivery,
+          })
+        },
+      })
+
+      editor.add({
+        name: "osaurus-model-info",
+        description: "Show the model limits opencode holds for Osaurus providers",
+        execute: async ({ sessionID, prompt, delivery }) => {
+          const listed = (await ctx.model.list()) as { data?: EffectiveModel[] } | undefined
+          await ctx.session.prompt({
+            ...prompt,
+            sessionID,
+            text: renderInfo(reportState(), listed?.data ?? []),
+            delivery,
+          })
+        },
+      })
     })
   },
 }
