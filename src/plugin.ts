@@ -104,6 +104,42 @@ const plugin: Plugin.Plugin = {
     }
     await scan(inventory.filter(isProviderLike))
 
+    /**
+     * Drop the snapshot and scan every Osaurus provider again.
+     *
+     * Only clears state once the provider inventory has been read successfully,
+     * so a failed inventory call cannot wipe a good report. Reloads the model
+     * domain afterwards so the transform re-runs and opencode actually picks up
+     * newly served models.
+     */
+    const rescan = async (): Promise<{ ok: boolean; reason?: string; found: number }> => {
+      let current: unknown[] = []
+      try {
+        current = ((await ctx.provider.list()) as { data?: unknown[] } | undefined)?.data ?? []
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error), found: 0 }
+      }
+
+      attempted.clear()
+      patches.clear()
+      added.clear()
+      discovered.clear()
+      scanned.length = 0
+      scannedAt = undefined
+
+      const found = await scan(current.filter(isProviderLike))
+      if (found > 0) {
+        try {
+          await ctx.model.reload()
+        } catch (error) {
+          logger.debug("Model reload after rescan skipped", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      return { ok: true, found }
+    }
+
     await ctx.model.transform((editor) => {
       for (const [providerID, perProvider] of patches) {
         let updated = 0
@@ -147,12 +183,16 @@ const plugin: Plugin.Plugin = {
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
-        description: "Show what Osaurus model discovery detected on each host",
+        description: "Rescan every Osaurus host and show what was detected",
         execute: async ({ sessionID, prompt, delivery }) => {
+          const result = await rescan()
+          const report = renderDiscovery(reportState())
           await ctx.session.prompt({
             ...prompt,
             sessionID,
-            text: renderDiscovery(reportState()),
+            text: result.ok
+              ? report
+              : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.\n\n${report}`,
             delivery,
           })
         },

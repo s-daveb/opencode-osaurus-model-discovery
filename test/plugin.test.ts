@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
@@ -8,7 +8,9 @@ import { fetchModelIds, scanModels } from "../src/osaurus.js"
  * Minimal stand-in for an Osaurus host: serves `/v1/models` and `/show` so the
  * plugin's network path is exercised deterministically.
  */
-function startFakeOsaurus(models: Record<string, { context?: number; capabilities?: string[] }>) {
+function startFakeOsaurus(initial: Record<string, { context?: number; capabilities?: string[] }>) {
+  // Mutable so a test can add a model and prove a rescan sees it.
+  const models: Record<string, { context?: number; capabilities?: string[] }> = { ...initial }
   const server: Server = createServer((req, res) => {
     const send = (body: unknown) => {
       res.writeHead(200, { "Content-Type": "application/json" })
@@ -34,12 +36,21 @@ function startFakeOsaurus(models: Record<string, { context?: number; capabilitie
     }
     res.writeHead(404).end()
   })
-  return new Promise<{ baseURL: string; port: number; close: () => Promise<void> }>((resolve) => {
+  return new Promise<{
+    baseURL: string
+    port: number
+    serve: (next: Record<string, { context?: number; capabilities?: string[] }>) => void
+    close: () => Promise<void>
+  }>((resolve) => {
     server.listen(0, "127.0.0.1", () => {
       const { port } = server.address() as AddressInfo
       resolve({
         baseURL: `http://127.0.0.1:${port}/v1`,
         port,
+        serve: (next) => {
+          for (const key of Object.keys(models)) delete models[key]
+          Object.assign(models, next)
+        },
         close: () => new Promise<void>((done) => server.close(() => done())),
       })
     })
@@ -248,7 +259,12 @@ function harness(options: {
   }
 }
 
-let host: { baseURL: string; port: number; close: () => Promise<void> }
+let host: {
+  baseURL: string
+  port: number
+  serve: (next: Record<string, { context?: number; capabilities?: string[] }>) => void
+  close: () => Promise<void>
+}
 let host1BaseURL: string
 
 beforeAll(async () => {
@@ -264,6 +280,14 @@ beforeAll(async () => {
 afterAll(async () => {
   await host.close()
 })
+
+/** The default fake-host inventory, restored between rescan tests. */
+const DEFAULT_HOST_MODELS = {
+  "ornith-1.5-9b-mxfp8": { context: 524_288, capabilities: ["completion", "tools", "vision"] },
+  "raptor-0.6-4b-jang_6m": { context: 32_768 },
+  foundation: { context: 16_384 },
+  "broken-model": {},
+} as Record<string, { context?: number; capabilities?: string[] }>
 
 function osaurusProvider(id: string, baseURL: string) {
   return {
@@ -335,6 +359,60 @@ describe("endpoints", () => {
 })
 
 describe("report commands", () => {
+  beforeEach(() => {
+    host.serve(DEFAULT_HOST_MODELS)
+  })
+
+  test("/osaurus-model-discovery rescans and picks up a model added since startup", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    // The startup scan cannot know about this one.
+    expect(await h.runCommand("osaurus-model-info")).not.toContain("brand-new-model")
+
+    host.serve({
+      "ornith-1.5-9b-mxfp8": { context: 524_288, capabilities: ["completion", "tools", "vision"] },
+      "raptor-0.6-4b-jang_6m": { context: 32_768 },
+      foundation: { context: 16_384 },
+      "broken-model": {},
+      "brand-new-model": { context: 65_536 },
+    })
+
+    const rescan = await h.runCommand("osaurus-model-discovery")
+    expect(rescan).toContain("brand-new-model")
+    expect(rescan).toContain("65536")
+
+    // And the model reaches opencode, not just the report.
+    expect(h.models("host1").get("brand-new-model")!.limit.context).toBe(65_536)
+    expect(await h.runCommand("osaurus-model-info")).toContain("brand-new-model")
+  })
+
+  test("a rescan drops models the host no longer serves", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+    expect(await h.runCommand("osaurus-model-info")).toContain("raptor-0.6-4b-jang_6m")
+
+    host.serve({ "ornith-1.5-9b-mxfp8": { context: 524_288, capabilities: ["completion", "tools", "vision"] } })
+
+    const rescan = await h.runCommand("osaurus-model-discovery")
+    expect(rescan).not.toContain("raptor-0.6-4b-jang_6m")
+  })
+
+  test("a failed inventory keeps the previous scan rather than blanking it", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    h.ctx.provider.list = async () => {
+      throw new Error("inventory unavailable")
+    }
+
+    const out = await h.runCommand("osaurus-model-discovery")
+    expect(out).toContain("Provider inventory could not be read")
+    expect(out).toContain("inventory unavailable")
+    // The earlier scan is still reported underneath the warning.
+    expect(out).toContain("raptor-0.6-4b-jang_6m")
+  })
+
   test("/osaurus-model-discovery reports each host, its ids and contexts", async () => {
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()

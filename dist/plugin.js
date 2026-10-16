@@ -506,6 +506,31 @@ var plugin = {
       });
     }
     await scan(inventory.filter(isProviderLike));
+    const rescan = async () => {
+      let current = [];
+      try {
+        current = (await ctx.provider.list())?.data ?? [];
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error), found: 0 };
+      }
+      attempted.clear();
+      patches.clear();
+      added.clear();
+      discovered.clear();
+      scanned.length = 0;
+      scannedAt = undefined;
+      const found = await scan(current.filter(isProviderLike));
+      if (found > 0) {
+        try {
+          await ctx.model.reload();
+        } catch (error) {
+          logger.debug("Model reload after rescan skipped", {
+            error: error instanceof Error ? error.message : String(error)
+          });
+        }
+      }
+      return { ok: true, found };
+    };
     await ctx.model.transform((editor) => {
       for (const [providerID, perProvider] of patches) {
         let updated = 0;
@@ -538,12 +563,16 @@ var plugin = {
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
-        description: "Show what Osaurus model discovery detected on each host",
+        description: "Rescan every Osaurus host and show what was detected",
         execute: async ({ sessionID, prompt, delivery }) => {
+          const result = await rescan();
+          const report = renderDiscovery(reportState());
           await ctx.session.prompt({
             ...prompt,
             sessionID,
-            text: renderDiscovery(reportState()),
+            text: result.ok ? report : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.
+
+${report}`,
             delivery
           });
         }

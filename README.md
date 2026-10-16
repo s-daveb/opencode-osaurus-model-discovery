@@ -186,10 +186,12 @@ Sample output:
 
 Two slash commands are registered wherever the plugin loads:
 
-- **`/osaurus-model-discovery`** — what the plugin detected: every host it
-  tried, what `/models` listed, and what `/show` reported for each model
-  (context, sampling parameters, capabilities). Failing hosts are named with the
-  reason.
+- **`/osaurus-model-discovery`** — **rescans every Osaurus host**, then reports
+  what it found: every host it tried, what `/models` listed, and what `/show`
+  reported for each model (context, sampling parameters, capabilities). Failing
+  hosts are named with the reason. Models added to or removed from a host show
+  up immediately, and a successful rescan reloads the model domain so opencode
+  picks up the change.
 - **`/osaurus-model-info`** — what opencode actually holds after discovery:
   `limit.context`, `limit.output`, and whether each model was declared in your
   config or created by discovery.
@@ -225,8 +227,14 @@ A model whose effective `limit.context` differs from what `/show` reported is
 flagged `MISMATCH`, which is the row worth watching if you change a host's
 models.
 
-Both commands report the last scan, captured during server start. They do not
-re-query the hosts.
+`/osaurus-model-info` reports what opencode holds at the moment you run it. It
+does not rescan on its own — run `/osaurus-model-discovery` first if you have
+changed models on a host.
+
+The rescan is opt-in per invocation, so it costs one `/models` plus one `/show`
+per model per host, once, when you ask for it. If the provider inventory cannot
+be read, the previous scan is kept and reported under a warning rather than
+being blanked.
 
 ## How it works
 
