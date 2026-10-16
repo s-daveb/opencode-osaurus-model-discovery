@@ -320,7 +320,9 @@ var MISSING = "-";
 function table(headers, rows) {
   const widths = headers.map((header, column) => Math.max(header.length, ...rows.map((row) => (row[column] ?? "").length), 0));
   const render = (cells) => cells.map((cell, column) => (cell ?? "").padEnd(widths[column])).join("  ").trimEnd();
-  return [render(headers), widths.map((width) => "-".repeat(width)).join("  "), ...rows.map(render)].join(`
+  const body = [render(headers), widths.map((width) => "-".repeat(width)).join("  "), ...rows.map(render)].join(`
+`);
+  return ["```", body, "```"].join(`
 `);
 }
 function num(value) {
@@ -560,20 +562,18 @@ var plugin = {
         }
       })();
     });
+    const post = async (sessionID, text, delivery) => {
+      await ctx.session.synthetic({ sessionID, text, delivery, resume: false });
+    };
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
         description: "Rescan every Osaurus host and show what was detected",
         execute: async ({ sessionID, delivery }) => {
           const result = await rescan();
-          const report = renderDiscovery(reportState());
-          await ctx.session.synthetic({
-            sessionID,
-            text: result.ok ? report : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.
+          await post(sessionID, result.ok ? renderDiscovery(reportState()) : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.
 
-${report}`,
-            delivery
-          });
+${renderDiscovery(reportState())}`, delivery);
         }
       });
       editor.add({
@@ -581,11 +581,7 @@ ${report}`,
         description: "Show the model limits opencode holds for Osaurus providers",
         execute: async ({ sessionID, delivery }) => {
           const listed = await ctx.model.list();
-          await ctx.session.synthetic({
-            sessionID,
-            text: renderInfo(reportState(), listed?.data ?? []),
-            delivery
-          });
+          await post(sessionID, renderInfo(reportState(), listed?.data ?? []), delivery);
         }
       });
     });

@@ -111,7 +111,7 @@ function harness(options: {
   const transforms: Array<(editor: unknown) => void> = []
   const commandTransforms: Array<(editor: unknown) => void> = []
   const commands = new Map<string, any>()
-  const prompts: string[] = []
+  const posts: Array<{ text: string; resume: boolean | undefined }> = []
   let reloads = 0
   let writes = 0
 
@@ -196,8 +196,11 @@ function harness(options: {
       prompt: async () => {
         throw new Error("commands must not use session.prompt; that starts a model turn")
       },
-      synthetic: async (input: { text: string }) => {
-        prompts.push(input.text)
+      synthetic: async (input: { text: string; resume?: boolean }) => {
+        // `resume` unset is the trap: the synthetic endpoint schedules the agent
+        // loop unless it is explicitly false.
+        if (input.resume !== false) throw new Error("synthetic posted with resume unset; the model would reply")
+        posts.push({ text: input.text, resume: input.resume })
         return {}
       },
     },
@@ -212,7 +215,7 @@ function harness(options: {
     ctx,
     state,
     commands,
-    prompts,
+    posts,
     get reloads() {
       return reloads
     },
@@ -223,9 +226,9 @@ function harness(options: {
     async runCommand(name: string): Promise<string> {
       const definition = commands.get(name)
       if (!definition) throw new Error(`command not registered: ${name}`)
-      prompts.length = 0
+      posts.length = 0
       await definition.execute({ sessionID: "ses_test", delivery: "steer" } as never)
-      return prompts.join("\n")
+      return posts.map((post) => post.text).join("\n")
     },
     /**
      * What opencode does: load plugins, then replay the model transforms.
@@ -499,19 +502,33 @@ describe("report commands", () => {
   })
 
   test("the report commands never request a model reply", async () => {
-    // session.prompt is wired to throw in the harness, so simply reaching either
-    // command proves it posted through session.synthetic instead.
+    // session.prompt throws in the harness, and synthetic throws unless resume is
+    // explicitly false, so both reaching either command is the assertion.
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()
 
-    // runCommand resets the captured prompts each call, so read what it returns.
+    // runCommand resets the captured posts each call, so read what it returns.
     const discovery = await h.runCommand("osaurus-model-discovery")
     const info = await h.runCommand("osaurus-model-info")
 
     expect(discovery).toContain("Osaurus model discovery")
     expect(info).toContain("Osaurus models in opencode")
-    expect(h.prompts).toHaveLength(1)
-    expect(h.prompts[0]).toBe(info)
+    expect(h.posts).toHaveLength(1)
+    expect(h.posts[0].text).toBe(info)
+    expect(h.posts[0].resume).toBe(false)
+  })
+
+  test("the report renders as a fenced table so columns line up in chat", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    for (const name of ["osaurus-model-discovery", "osaurus-model-info"]) {
+      const out = await h.runCommand(name)
+      const fences = out.match(/^```$/gm) ?? []
+      // Every table is opened and closed.
+      expect(fences.length % 2).toBe(0)
+      expect(fences.length).toBeGreaterThan(0)
+    }
   })
 
   test("reports are safe when nothing was scanned", async () => {

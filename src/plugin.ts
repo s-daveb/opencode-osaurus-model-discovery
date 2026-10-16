@@ -181,24 +181,32 @@ const plugin: Plugin.Plugin = {
     // Session commands for inspecting what the plugin found and what opencode
     // ended up holding. Both render from the same state the transform writes.
     //
-    // They post with `session.synthetic` rather than `session.prompt`. A prompt
-    // is a request for the model to answer, which would spend a turn and a token
-    // budget on a table the model cannot add anything to. A synthetic message is
-    // injected straight into the transcript and starts no model turn.
+    // They post through `session.synthetic`, never `session.prompt`, because a
+    // prompt is a request for the model to answer and would spend a turn on a
+    // table the model cannot add anything to.
+    //
+    // `resume: false` is what actually keeps the agent loop out of it. Synthetic
+    // input is not a passive transcript write: the endpoint "schedules execution
+    // unless resume is false", so leaving resume unset lets the model reply to a
+    // report it had no part in producing. With it cleared the message lands in the
+    // chat and nothing runs.
+    const post = async (sessionID: string, text: string, delivery: "steer" | "queue") => {
+      await ctx.session.synthetic({ sessionID, text, delivery, resume: false })
+    }
+
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
         description: "Rescan every Osaurus host and show what was detected",
         execute: async ({ sessionID, delivery }) => {
           const result = await rescan()
-          const report = renderDiscovery(reportState())
-          await ctx.session.synthetic({
+          await post(
             sessionID,
-            text: result.ok
-              ? report
-              : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.\n\n${report}`,
+            result.ok
+              ? renderDiscovery(reportState())
+              : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.\n\n${renderDiscovery(reportState())}`,
             delivery,
-          })
+          )
         },
       })
 
@@ -207,11 +215,7 @@ const plugin: Plugin.Plugin = {
         description: "Show the model limits opencode holds for Osaurus providers",
         execute: async ({ sessionID, delivery }) => {
           const listed = (await ctx.model.list()) as { data?: EffectiveModel[] } | undefined
-          await ctx.session.synthetic({
-            sessionID,
-            text: renderInfo(reportState(), listed?.data ?? []),
-            delivery,
-          })
+          await post(sessionID, renderInfo(reportState(), listed?.data ?? []), delivery)
         },
       })
     })

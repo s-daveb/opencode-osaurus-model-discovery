@@ -185,8 +185,9 @@ Sample output:
 ## Session commands
 
 Two slash commands are registered wherever the plugin loads. Both post their
-output as a **synthetic session message**, not a prompt, so the model is never
-asked to reply to a table it cannot add anything to:
+output as a **synthetic session message** with `resume: false`, which lands the
+report in the chat and starts no model turn — nothing is sent to the model, so
+these cost no tokens. Reporting is done entirely by the plugin's own code.
 
 - **`/osaurus-model-discovery`** — **rescans every Osaurus host**, then reports
   what it found: every host it tried, what `/models` listed, and what `/show`
@@ -214,6 +215,14 @@ Detected but not available (1):
 limit.context is read from the host's /show response.
 limit.output is opencode's own default (32000) and is never discovered from Osaurus.
 ```
+
+Tables are emitted inside fenced blocks so the columns line up in the chat
+instead of rendering ragged in proportional text.
+
+`resume: false` is load-bearing here. `POST /session/{id}/synthetic` "schedules
+execution unless `resume` is false" — synthetic input is not a passive
+transcript write, so posting it without that flag lets the model answer a report
+it had no part in producing.
 
 Two details worth knowing:
 

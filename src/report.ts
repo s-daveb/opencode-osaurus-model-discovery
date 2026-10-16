@@ -21,7 +21,12 @@ export interface ReportState {
 
 const MISSING = "-"
 
-/** Render a left-aligned fixed-width table. */
+/**
+ * Render a left-aligned fixed-width table inside a fenced block.
+ *
+ * The chat renders a fenced block monospaced, so the column padding actually
+ * lines up. Proportional text would leave every row after the first ragged.
+ */
 function table(headers: readonly string[], rows: readonly (readonly string[])[]): string {
   const widths = headers.map((header, column) =>
     Math.max(header.length, ...rows.map((row) => (row[column] ?? "").length), 0),
@@ -31,7 +36,8 @@ function table(headers: readonly string[], rows: readonly (readonly string[])[])
       .map((cell, column) => (cell ?? "").padEnd(widths[column]))
       .join("  ")
       .trimEnd()
-  return [render(headers), widths.map((width) => "-".repeat(width)).join("  "), ...rows.map(render)].join("\n")
+  const body = [render(headers), widths.map((width) => "-".repeat(width)).join("  "), ...rows.map(render)].join("\n")
+  return ["```", body, "```"].join("\n")
 }
 
 function num(value: number | undefined | null): string {
