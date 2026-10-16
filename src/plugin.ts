@@ -188,10 +188,15 @@ const plugin: Plugin.Plugin = {
     // `resume: false` is what actually keeps the agent loop out of it. Synthetic
     // input is not a passive transcript write: the endpoint "schedules execution
     // unless resume is false", so leaving resume unset lets the model reply to a
-    // report it had no part in producing. With it cleared the message lands in the
-    // chat and nothing runs.
+    // report it had no part in producing.
+    //
+    // A report has to arrive as `description`, not just `text`, or the chat shows
+    // nothing at all: a client draws a synthetic message as a notice whose body is
+    // the description, and the transcript reducer drops the row outright when the
+    // description is empty. `text` is what a promoted message would hand the model,
+    // so the report goes in both.
     const post = async (sessionID: string, text: string, delivery: "steer" | "queue") => {
-      await ctx.session.synthetic({ sessionID, text, delivery, resume: false })
+      await ctx.session.synthetic({ sessionID, text, description: notice(text), delivery, resume: false })
     }
 
     await ctx.command.transform((editor) => {
@@ -224,6 +229,17 @@ const plugin: Plugin.Plugin = {
 
 function isProviderLike(value: unknown): value is ProviderLike {
   return !!value && typeof value === "object" && typeof (value as ProviderLike).id === "string"
+}
+
+/**
+ * Turn a report into the notice body the transcript actually draws.
+ *
+ * The notice is plain text, so the fence markers that keep the table monospaced
+ * in a markdown renderer would show up as literal backticks. The terminal is
+ * already monospaced, so the column alignment survives without them.
+ */
+export function notice(report: string): string {
+  return report.replace(/^```[a-z]*$/gm, "").trim()
 }
 
 export default plugin

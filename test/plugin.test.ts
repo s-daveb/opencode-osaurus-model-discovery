@@ -115,7 +115,7 @@ function harness(options: {
   const transforms: Array<(editor: unknown) => void> = []
   const commandTransforms: Array<(editor: unknown) => void> = []
   const commands = new Map<string, any>()
-  const posts: Array<{ text: string; resume: boolean | undefined }> = []
+  const posts: Array<{ text: string; description: string; resume: boolean | undefined }> = []
   let reloads = 0
   let writes = 0
 
@@ -200,11 +200,15 @@ function harness(options: {
       prompt: async () => {
         throw new Error("commands must not use session.prompt; that starts a model turn")
       },
-      synthetic: async (input: { text: string; resume?: boolean }) => {
+      synthetic: async (input: { text: string; description?: string; resume?: boolean }) => {
         // `resume` unset is the trap: the synthetic endpoint schedules the agent
         // loop unless it is explicitly false.
         if (input.resume !== false) throw new Error("synthetic posted with resume unset; the model would reply")
-        posts.push({ text: input.text, resume: input.resume })
+        // The transcript reducer drops a synthetic row whose description is empty,
+        // so a report posted as text alone renders nothing at all.
+        if (!input.description?.trim())
+          throw new Error("synthetic posted without a description; the chat would render nothing")
+        posts.push({ text: input.text, description: input.description, resume: input.resume })
         return {}
       },
     },
@@ -539,6 +543,24 @@ describe("report commands", () => {
     expect(h.posts).toHaveLength(1)
     expect(h.posts[0].text).toBe(info)
     expect(h.posts[0].resume).toBe(false)
+  })
+
+  test("the report is posted as a description, which is what the chat draws", async () => {
+    // A synthetic message is drawn as a notice whose body is its description, and
+    // the transcript drops the row when the description is empty. A report posted
+    // as text alone is therefore invisible, which is the whole regression.
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-info")
+    const post = h.posts[0]
+
+    expect(post.description.trim()).not.toBe("")
+    expect(post.description).toContain("Osaurus models in opencode")
+    expect(post.description).toContain("host1")
+    // The notice is plain text rather than markdown, so fence markers would show
+    // up as literal backticks.
+    expect(post.description).not.toMatch(/^```$/m)
   })
 
   test("the report renders as a fenced table so columns line up in chat", async () => {

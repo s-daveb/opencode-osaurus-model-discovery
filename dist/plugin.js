@@ -614,7 +614,7 @@ var plugin = {
       })();
     });
     const post = async (sessionID, text, delivery) => {
-      await ctx.session.synthetic({ sessionID, text, delivery, resume: false });
+      await ctx.session.synthetic({ sessionID, text, description: notice(text), delivery, resume: false });
     };
     await ctx.command.transform((editor) => {
       editor.add({
@@ -641,8 +641,12 @@ ${renderDiscovery(reportState())}`, delivery);
 function isProviderLike(value) {
   return !!value && typeof value === "object" && typeof value.id === "string";
 }
+function notice(report) {
+  return report.replace(/^```[a-z]*$/gm, "").trim();
+}
 var plugin_default = plugin;
 export {
   plugin as OsaurusModelDiscoveryPlugin,
-  plugin_default as default
+  plugin_default as default,
+  notice
 };
