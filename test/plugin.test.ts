@@ -192,7 +192,11 @@ function harness(options: {
       },
     },
     session: {
-      prompt: async (input: { text: string }) => {
+      // Deliberately fatal: these commands must never request a model turn.
+      prompt: async () => {
+        throw new Error("commands must not use session.prompt; that starts a model turn")
+      },
+      synthetic: async (input: { text: string }) => {
         prompts.push(input.text)
         return {}
       },
@@ -220,7 +224,7 @@ function harness(options: {
       const definition = commands.get(name)
       if (!definition) throw new Error(`command not registered: ${name}`)
       prompts.length = 0
-      await definition.execute({ sessionID: "ses_test", prompt: { text: name }, delivery: "steer" })
+      await definition.execute({ sessionID: "ses_test", delivery: "steer" } as never)
       return prompts.join("\n")
     },
     /**
@@ -492,6 +496,22 @@ describe("report commands", () => {
     const out = await h.runCommand("osaurus-model-info")
     expect(out).toContain("MISMATCH")
     expect(out).toContain("differs from what /show reported")
+  })
+
+  test("the report commands never request a model reply", async () => {
+    // session.prompt is wired to throw in the harness, so simply reaching either
+    // command proves it posted through session.synthetic instead.
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    // runCommand resets the captured prompts each call, so read what it returns.
+    const discovery = await h.runCommand("osaurus-model-discovery")
+    const info = await h.runCommand("osaurus-model-info")
+
+    expect(discovery).toContain("Osaurus model discovery")
+    expect(info).toContain("Osaurus models in opencode")
+    expect(h.prompts).toHaveLength(1)
+    expect(h.prompts[0]).toBe(info)
   })
 
   test("reports are safe when nothing was scanned", async () => {

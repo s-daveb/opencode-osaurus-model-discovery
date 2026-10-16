@@ -564,11 +564,10 @@ var plugin = {
       editor.add({
         name: "osaurus-model-discovery",
         description: "Rescan every Osaurus host and show what was detected",
-        execute: async ({ sessionID, prompt, delivery }) => {
+        execute: async ({ sessionID, delivery }) => {
           const result = await rescan();
           const report = renderDiscovery(reportState());
-          await ctx.session.prompt({
-            ...prompt,
+          await ctx.session.synthetic({
             sessionID,
             text: result.ok ? report : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.
 
@@ -580,10 +579,9 @@ ${report}`,
       editor.add({
         name: "osaurus-model-info",
         description: "Show the model limits opencode holds for Osaurus providers",
-        execute: async ({ sessionID, prompt, delivery }) => {
+        execute: async ({ sessionID, delivery }) => {
           const listed = await ctx.model.list();
-          await ctx.session.prompt({
-            ...prompt,
+          await ctx.session.synthetic({
             sessionID,
             text: renderInfo(reportState(), listed?.data ?? []),
             delivery

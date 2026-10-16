@@ -184,7 +184,9 @@ Sample output:
 
 ## Session commands
 
-Two slash commands are registered wherever the plugin loads:
+Two slash commands are registered wherever the plugin loads. Both post their
+output as a **synthetic session message**, not a prompt, so the model is never
+asked to reply to a table it cannot add anything to:
 
 - **`/osaurus-model-discovery`** — **rescans every Osaurus host**, then reports
   what it found: every host it tried, what `/models` listed, and what `/show`

@@ -180,15 +180,19 @@ const plugin: Plugin.Plugin = {
 
     // Session commands for inspecting what the plugin found and what opencode
     // ended up holding. Both render from the same state the transform writes.
+    //
+    // They post with `session.synthetic` rather than `session.prompt`. A prompt
+    // is a request for the model to answer, which would spend a turn and a token
+    // budget on a table the model cannot add anything to. A synthetic message is
+    // injected straight into the transcript and starts no model turn.
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
         description: "Rescan every Osaurus host and show what was detected",
-        execute: async ({ sessionID, prompt, delivery }) => {
+        execute: async ({ sessionID, delivery }) => {
           const result = await rescan()
           const report = renderDiscovery(reportState())
-          await ctx.session.prompt({
-            ...prompt,
+          await ctx.session.synthetic({
             sessionID,
             text: result.ok
               ? report
@@ -201,10 +205,9 @@ const plugin: Plugin.Plugin = {
       editor.add({
         name: "osaurus-model-info",
         description: "Show the model limits opencode holds for Osaurus providers",
-        execute: async ({ sessionID, prompt, delivery }) => {
+        execute: async ({ sessionID, delivery }) => {
           const listed = (await ctx.model.list()) as { data?: EffectiveModel[] } | undefined
-          await ctx.session.prompt({
-            ...prompt,
+          await ctx.session.synthetic({
             sessionID,
             text: renderInfo(reportState(), listed?.data ?? []),
             delivery,
