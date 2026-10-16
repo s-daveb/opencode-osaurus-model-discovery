@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import type { AddressInfo } from "node:net"
+import { DatabaseSync } from "node:sqlite"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
 import { fetchModelIds, scanModels } from "../src/osaurus.js"
 
@@ -274,7 +278,23 @@ let host: {
 }
 let host1BaseURL: string
 
+/**
+ * Redirect the auth store away from the developer's machine.
+ *
+ * Credential lookup now falls back to opencode's SQLite store, which lives at
+ * `$XDG_DATA_HOME/opencode`. Without this the suite would read the real
+ * (several hundred MB) database and pass or fail depending on what credentials
+ * happen to be configured locally.
+ */
+let tempHome: string
+let savedXdg: string | undefined
+
 beforeAll(async () => {
+  savedXdg = process.env.XDG_DATA_HOME
+  tempHome = await mkdtemp(path.join(os.tmpdir(), "osaurus-plugin-test-"))
+  process.env.XDG_DATA_HOME = tempHome
+  await mkdir(path.join(tempHome, "opencode"), { recursive: true })
+
   host = await startFakeOsaurus({
     "ornith-1.5-9b-mxfp8": { context: 524_288, capabilities: ["completion", "tools", "vision"] },
     "raptor-0.6-4b-jang_6m": { context: 32_768 },
@@ -286,6 +306,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await host.close()
+  await rm(tempHome, { recursive: true, force: true })
+  if (savedXdg === undefined) delete process.env.XDG_DATA_HOME
+  else process.env.XDG_DATA_HOME = savedXdg
 })
 
 /** The default fake-host inventory, restored between rescan tests. */
@@ -536,6 +559,125 @@ describe("report commands", () => {
     await h.setup()
 
     expect(await h.runCommand("osaurus-model-discovery")).toContain("No Osaurus-backed providers were found")
+  })
+})
+
+/** An Osaurus host that rejects anything without a Bearer token. */
+function startAuthedOsaurus(key: string, models: Record<string, number>) {
+  const server: Server = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${key}`) {
+      res.writeHead(401, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({ error: { message: "Invalid access key" } }))
+      return
+    }
+    const json = (body: unknown) => {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify(body))
+    }
+    if (req.url?.endsWith("/models")) {
+      json({ data: Object.keys(models).map((id) => ({ id, object: "model" })) })
+      return
+    }
+    if (req.url?.endsWith("/show")) {
+      let body = ""
+      req.on("data", (chunk) => (body += chunk))
+      req.on("end", () => {
+        const id = (JSON.parse(body || "{}") as { model?: string }).model ?? ""
+        json({
+          model_info: { "arch.context_length": models[id] ?? 0 },
+          capabilities: ["completion", "tools"],
+          parameters: "temperature 0.6",
+        })
+      })
+      return
+    }
+    res.writeHead(404).end()
+  })
+  return new Promise<{ baseURL: string; port: number; close: () => Promise<void> }>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo
+      resolve({
+        baseURL: `http://127.0.0.1:${port}/v1`,
+        port,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      })
+    })
+  })
+}
+
+/** Seed the SQLite credential store the plugin reads under the temp XDG home. */
+function seedCredentialStore(providerID: string, key: string) {
+  const file = path.join(tempHome, "opencode", "opencode.db")
+  const db = new DatabaseSync(file)
+  db.exec(`create table if not exists credential (
+    id text primary key, integration_id text, label text not null, value text not null,
+    connector_id text, method_id text, active integer, time_created integer not null, time_updated integer not null)`)
+  db.prepare("delete from credential where integration_id = ?").run(providerID)
+  db.prepare(
+    "insert into credential (id, integration_id, label, value, time_created, time_updated) values (?, ?, ?, ?, 0, 0)",
+  ).run(`cred_${providerID}`, providerID, providerID, JSON.stringify({ type: "key", key }))
+  db.close()
+}
+
+describe("authenticated hosts", () => {
+  let authed: { baseURL: string; port: number; close: () => Promise<void> }
+
+  beforeAll(async () => {
+    authed = await startAuthedOsaurus("osk-v1.secret", { "ornith-1.5-9b-mxfp8": 262_144, raptor: 1_048_576 })
+  })
+
+  afterAll(async () => {
+    await authed.close()
+  })
+
+  test("scans a host that requires auth, using the SQLite credential store", async () => {
+    // This is the regression that made every host report 401: the key lives in
+    // opencode's SQLite store under type "key", which the old lookup missed.
+    seedCredentialStore("host1", "osk-v1.secret")
+    const h = harness({
+      inventory: [osaurusProvider("host1", authed.baseURL)],
+      // The harness defaults to the unauthenticated fake host's port.
+      options: { autoDetectPorts: [authed.port] },
+    })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-discovery")
+    expect(out).not.toContain("FAILED")
+    expect(out).toContain("2 model(s) detected")
+    expect(out).toContain("262144")
+    expect(h.models("host1").get("raptor")!.limit.context).toBe(1_048_576)
+  })
+
+  test("names a missing credential rather than reporting a bare 401", async () => {
+    // No seeded key, so the request goes out unauthenticated.
+    const db = new DatabaseSync(path.join(tempHome, "opencode", "opencode.db"))
+    db.prepare("delete from credential where integration_id = ?").run("host2")
+    db.close()
+
+    const h = harness({
+      inventory: [osaurusProvider("host2", authed.baseURL)],
+      options: { autoDetectPorts: [authed.port] },
+    })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-discovery")
+    expect(out).toContain('no credential found for provider "host2"')
+    // Still reports the underlying status so the cause is not hidden.
+    expect(out).toContain("401")
+  })
+
+  test("reports a plain 401 when a key was sent and rejected", async () => {
+    seedCredentialStore("host3", "the-wrong-key")
+    const h = harness({
+      inventory: [osaurusProvider("host3", authed.baseURL)],
+      options: { autoDetectPorts: [authed.port] },
+    })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-discovery")
+    expect(out).toContain("401")
+    // A rejected key is not a lookup failure and must not be described as one.
+    expect(out).not.toContain("no credential found")
   })
 })
 

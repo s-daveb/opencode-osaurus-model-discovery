@@ -143,23 +143,55 @@ Set `OSAURUS_DISCOVERY_LOG_LEVEL=debug` for verbose output (default `info`).
 
 ## Authentication
 
-API keys are read from opencode's auth store:
+Osaurus hosts reject an unauthenticated `/models` with **401**, so a host that
+cannot be reached and a host whose credential could not be found look alike
+from the outside. Keys are read from opencode's auth store, which is where
+opencode itself keeps them — the plugin never holds a key of its own.
+
+Sources are tried in order, first hit wins:
+
+1. **`OPENCODE_AUTH_CONTENT`** — inlined by opencode for RPC-invoked plugins.
+2. **`~/.local/share/opencode/opencode.db`** — opencode v2's current store, a
+   SQLite `credential` table keyed by `integration_id`:
+
+   ```
+   id             cred_145a255c8001...
+   integration_id bryyo
+   label          Osaurus (Bryyo)
+   value          {"type":"key","key":"osk-v1...."}
+   ```
+
+3. **`~/.local/share/opencode/auth.json`** — the v1 store:
+
+   ```json
+   {
+     "myhost":     { "type": "api", "key": "osk-v1...." },
+     "otherhost":  { "type": "api", "key": "osk-v1...." }
+   }
+   ```
+
+4. **`~/.local/share/opencode/auth.json.old`** — left behind when v2 migrated
+   to SQLite.
+
+The key is looked up by the provider's config id. Note that the stores disagree
+on the discriminant — the JSON writes `type: "api"`, SQLite writes
+`type: "key"` — so both are accepted; matching on `"api"` alone reads nothing
+from the current store and reproduces the 401.
+
+`auth.json.old` is worth knowing about because opencode leaves it behind during
+the migration rather than deleting it, so the keys are usually still there.
+
+An explicit `providers.<id>.settings.apiKey` always wins, as does the older
+`{ "provider": { … } }` nesting written by opencode v1. A provider stored with a
+trailing slash is matched either way.
+
+When a host answers 401 and the plugin had **no** key to send, the report says
+`no credential found for provider "…"`, because that is a failure in this lookup
+rather than a key the host rejected:
 
 ```
-~/.local/share/opencode/auth.json
+=== bryyo  http://bryyo.local:1337/v1  FAILED: no credential found for provider "bryyo" (HTTP 401 Unauthorized) ===
 ```
-
-```json
-{
-  "myhost":     { "type": "api", "key": "osk-v1...." },
-  "otherhost":  { "type": "api", "key": "osk-v1...." }
-}
-```
-
-The key for a provider is looked up by its config id. An explicit
-`providers.<id>.settings.apiKey` always wins. `OPENCODE_AUTH_CONTENT` (used by
-opencode over RPC) is also honored, as is the older `{ "provider": { … } }`
-nesting written by opencode v1.
 
 ## CLI: scan offline
 
@@ -325,7 +357,8 @@ src/
   osaurus.ts  /models + /show client and /show parsing
   merge.ts    What discovery wants to write onto a model
   report.ts   Renders the two session-command reports
-  auth.ts     Reads ~/.local/share/opencode/auth.json (v1 + v2 shapes)
+  auth.ts     Reads opencode's auth store: OPENCODE_AUTH_CONTENT, the SQLite
+              credential table, auth.json, then auth.json.old
   config.ts   Options parsing + provider detection
   jsonc.ts    Tolerant JSONC parser (comments, trailing commas)
   logger.ts   Structured console logger

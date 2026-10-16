@@ -54,39 +54,87 @@ function isOsaurusProvider(name, provider, opts) {
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-function getAuthFilePath() {
+function authDir() {
   const xdgData = process.env.XDG_DATA_HOME;
   const dataHome = xdgData && xdgData.length > 0 ? xdgData : path.join(os.homedir(), ".local", "share");
-  return path.join(dataHome, "opencode", "auth.json");
+  return path.join(dataHome, "opencode");
+}
+function getAuthFilePath() {
+  return path.join(authDir(), "auth.json");
+}
+function getCredentialDbPath() {
+  return path.join(authDir(), "opencode.db");
 }
 function asAuthMap(value) {
   return value && typeof value === "object" ? value : {};
 }
-async function readAuthFile() {
-  const inline = process.env.OPENCODE_AUTH_CONTENT;
-  if (inline) {
+function keyOf(entry) {
+  if (!entry || typeof entry !== "object")
+    return;
+  const { key } = entry;
+  return typeof key === "string" && key.trim().length > 0 ? key.trim() : undefined;
+}
+async function fromJsonFile(providerName, file) {
+  try {
+    const parsed = JSON.parse(await fs.readFile(file, "utf8"));
+    const store = asAuthMap(parsed?.provider ?? parsed);
+    for (const name of providerKeyCandidates(providerName)) {
+      const key = Object.hasOwn(store, name) ? keyOf(store[name]) : undefined;
+      if (key)
+        return key;
+    }
+    return;
+  } catch {
+    return;
+  }
+}
+async function fromSqlite(providerName) {
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import("node:sqlite"));
+  } catch {
+    return;
+  }
+  let db;
+  try {
+    db = new DatabaseSync(getCredentialDbPath(), { readOnly: true });
+    const names = providerKeyCandidates(providerName);
+    const row = db.prepare(`select value from credential where integration_id in (${names.map(() => "?").join(",")}) limit 1`).get(...names);
+    if (!row || typeof row.value !== "string")
+      return;
+    return keyOf(JSON.parse(row.value));
+  } catch {
+    return;
+  } finally {
     try {
-      return asAuthMap(JSON.parse(inline));
+      db?.close();
     } catch {}
   }
+}
+function providerKeyCandidates(providerName) {
+  const normalized = providerName.replace(/\/+$/, "");
+  return [...new Set([providerName, normalized, `${normalized}/`])];
+}
+function fromEnv() {
+  const inline = process.env.OPENCODE_AUTH_CONTENT;
+  if (!inline)
+    return;
   try {
-    const raw = await fs.readFile(getAuthFilePath(), "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed.provider && typeof parsed.provider === "object")
-      return asAuthMap(parsed.provider);
-    return asAuthMap(parsed);
+    return asAuthMap(JSON.parse(inline));
   } catch {
-    return {};
+    return;
   }
 }
 async function getProviderApiKey(providerName) {
-  const store = await readAuthFile();
-  const normalized = providerName.replace(/\/+$/, "");
-  const entry = store[providerName] ?? store[normalized] ?? store[`${normalized}/`];
-  if (entry && entry.type === "api" && typeof entry.key === "string" && entry.key.trim().length > 0) {
-    return entry.key.trim();
+  const inline = fromEnv();
+  if (inline) {
+    for (const name of providerKeyCandidates(providerName)) {
+      const key = Object.hasOwn(inline, name) ? keyOf(inline[name]) : undefined;
+      if (key)
+        return key;
+    }
   }
-  return;
+  return await fromSqlite(providerName) ?? await fromJsonFile(providerName, getAuthFilePath()) ?? await fromJsonFile(providerName, path.join(authDir(), "auth.json.old"));
 }
 
 // src/osaurus.ts
@@ -177,6 +225,9 @@ async function scanModels(baseURL, apiKey, options = {}) {
 }
 
 // src/enhance.ts
+function isUnauthorized(error) {
+  return /^HTTP 401\b/.test(error.message);
+}
 async function discoverProviders(providers, options, logger) {
   const summary = { discovered: new Map, scanned: [] };
   if (options.enabled === false) {
@@ -211,7 +262,7 @@ async function discoverProviders(providers, options, logger) {
         contextsFound: infos.filter((i) => typeof i.context === "number").length
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error && isUnauthorized(error) && !apiKey ? `no credential found for provider "${name}" (${error.message})` : error instanceof Error ? error.message : String(error);
       summary.scanned.push({ provider: name, baseURL, modelCount: 0, contextsFound: 0, error: message });
       logger.warn("Failed to scan Osaurus provider", { provider: name, baseURL, error: message });
     }
