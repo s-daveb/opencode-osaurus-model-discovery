@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { DatabaseSync } from "node:sqlite"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
+import { applyPatch } from "../src/merge.js"
 import { fetchModelIds, scanModels } from "../src/osaurus.js"
 
 /**
@@ -168,7 +169,15 @@ function harness(options: {
   }
 
   const ctx = {
-    options: { timeoutMs: 5000, autoDetectPorts: [host.port], ...options.options },
+    options: {
+      timeoutMs: 5000,
+      autoDetectPorts: [host.port],
+      // Keep config discovery hermetic: never read the developer's real
+      // `~/.config/opencode` or any project file above the temp dir.
+      configHome: path.join(tempHome, "config-home"),
+      projectDir: tempHome,
+      ...options.options,
+    },
     provider: {
       list: async () => ({ data: inventory }),
     },
@@ -182,6 +191,7 @@ function harness(options: {
             id: modelID,
             providerID,
             limit: model.limit,
+            body: model.body,
           })),
         ),
       }),
@@ -798,5 +808,181 @@ describe("osaurus model discovery (opencode v2 plugin)", () => {
     await plugin.setup(h.ctx as never)
     expect(h.reloads).toBe(0)
     expect(h.state.size).toBe(0)
+  })
+})
+
+describe("sampling overrides", () => {
+  test("discovered temperature and top_p are written into the model body", async () => {
+    // The fake host reports `temperature 0.7\ntop_p 0.95` for every model.
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    const raptor = h.models("host1").get("raptor-0.6-4b-jang_6m")!
+    expect(raptor.body).toEqual({ temperature: 0.7, top_p: 0.95 })
+
+    // Every discovered model gets them, declared or not.
+    expect(h.models("host1").get("ornith-1.5-9b-mxfp8")!.body).toEqual({ temperature: 0.7, top_p: 0.95 })
+  })
+
+  test("a body value the user set on the model wins over the discovered one", async () => {
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      models: new Map([
+        [
+          "ornith-1.5-9b-mxfp8",
+          { ...resolvedModel("host1", "ornith-1.5-9b-mxfp8", 200_000), body: { temperature: 0.1 } },
+        ],
+      ]),
+    })
+    await h.run()
+
+    const ornith = h.models("host1").get("ornith-1.5-9b-mxfp8")!
+    // The user's temperature survives; discovery only fills what was absent.
+    expect(ornith.body).toEqual({ temperature: 0.1, top_p: 0.95 })
+  })
+
+  test("a body value the user set on the provider wins over the discovered one", async () => {
+    const provider = osaurusProvider("host1", host.baseURL)
+    const h = harness({
+      inventory: [provider],
+      templates: [{ ...provider, body: { top_p: 0.5 } }],
+    })
+    await h.run()
+
+    const raptor = h.models("host1").get("raptor-0.6-4b-jang_6m")!
+    // Provider body is inherited at request time; discovery must not shadow it.
+    expect(raptor.body).toEqual({ temperature: 0.7 })
+  })
+
+  test("sampling:false leaves the model body untouched", async () => {
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      options: { sampling: false },
+    })
+    await h.run()
+
+    expect(h.models("host1").get("raptor-0.6-4b-jang_6m")!.body).toBeUndefined()
+  })
+
+  test("/osaurus-model-info reports the sampling pushed into each body", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    const out = await h.runCommand("osaurus-model-info")
+    expect(out).toContain("sampling")
+    expect(out).toContain("temp=0.7 top_p=0.95")
+  })
+})
+
+describe("user-configured limits", () => {
+  test("a limit.context written in the config is never overwritten by discovery", async () => {
+    const home = await mkdtemp(path.join(tempHome, "config-"))
+    const configHome = path.join(home, "opencode")
+    await mkdir(configHome, { recursive: true })
+    await writeFile(
+      path.join(configHome, "opencode.jsonc"),
+      `{
+        // Raptor wanders off well before its real window, so compact earlier.
+        "providers": {
+          "host1": {
+            "models": {
+              "raptor-0.6-4b-jang_6m": { "limit": { "context": 16384 } },
+              "ornith-1.5-9b-mxfp8": { "limit": { "context": 65536 } },
+            },
+          },
+        },
+      }`,
+    )
+
+    try {
+      const h = harness({
+        inventory: [osaurusProvider("host1", host.baseURL)],
+        // opencode resolves the config before the transform, so these arrive
+        // already carrying the hand-written limits.
+        models: new Map([
+          ["raptor-0.6-4b-jang_6m", resolvedModel("host1", "raptor-0.6-4b-jang_6m", 16_384)],
+          ["ornith-1.5-9b-mxfp8", resolvedModel("host1", "ornith-1.5-9b-mxfp8", 65_536)],
+        ]),
+        options: { configHome, projectDir: home },
+      })
+      await h.run()
+      const models = h.models("host1")
+
+      // Hand-written values survive even though /show reports much larger ones.
+      expect(models.get("raptor-0.6-4b-jang_6m")!.limit.context).toBe(16_384)
+      expect(models.get("ornith-1.5-9b-mxfp8")!.limit.context).toBe(65_536)
+
+      // Models the user did not constrain still get the server value.
+      expect(models.get("foundation")!.limit.context).toBe(16_384)
+
+      const out = await h.runCommand("osaurus-model-info")
+      expect(out).toContain("16384")
+      // A user limit is intentional, not drift from /show.
+      expect(out).not.toContain("MISMATCH")
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  test("removing the user limit lets discovery take over again", async () => {    const home = await mkdtemp(path.join(tempHome, "config-"))
+    const configHome = path.join(home, "opencode")
+    await mkdir(configHome, { recursive: true })
+    const file = path.join(configHome, "opencode.jsonc")
+    const config = (context?: number) =>
+      JSON.stringify({
+        providers: {
+          host1: { models: { "raptor-0.6-4b-jang_6m": context ? { limit: { context } } : {} } },
+        },
+      })
+    await writeFile(file, config(16_384))
+
+    try {
+      const h = harness({
+        inventory: [osaurusProvider("host1", host.baseURL)],
+        // opencode resolves the config before the transform.
+        models: new Map([["raptor-0.6-4b-jang_6m", resolvedModel("host1", "raptor-0.6-4b-jang_6m", 16_384)]]),
+        options: { configHome, projectDir: home },
+      })
+      await h.run()
+      expect(h.models("host1").get("raptor-0.6-4b-jang_6m")!.limit.context).toBe(16_384)
+
+      // Editing the config and running the rescan command re-reads the files.
+      await writeFile(file, config())
+      await h.runCommand("osaurus-model-discovery")
+      expect(h.models("host1").get("raptor-0.6-4b-jang_6m")!.limit.context).toBe(32_768)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("applyPatch sampling replay", () => {
+  test("refreshes a value discovery wrote on an earlier pass", () => {
+    const model: Record<string, any> = { body: { temperature: 0.7 } }
+
+    const changed = applyPatch(model, { sampling: { temperature: 0.8 } }, undefined, { temperature: 0.7 })
+
+    expect(changed).toContain("body.temperature=0.8")
+    expect(model.body).toEqual({ temperature: 0.8 })
+  })
+
+  test("never overwrites a value the user changed", () => {
+    // 0.1 differs from both the previously written 0.7 and the new 0.8, so it
+    // is the user's edit and must survive the replay.
+    const model: Record<string, any> = { body: { temperature: 0.1 } }
+
+    const changed = applyPatch(model, { sampling: { temperature: 0.8 } }, undefined, { temperature: 0.7 })
+
+    expect(changed).toEqual([])
+    expect(model.body).toEqual({ temperature: 0.1 })
+  })
+
+  test("leaves a provider-scope value alone", () => {
+    const model: Record<string, any> = {}
+
+    const changed = applyPatch(model, { sampling: { top_p: 0.95 } }, { top_p: 0.5 })
+
+    expect(changed).toEqual([])
+    expect(model.body).toBeUndefined()
   })
 })

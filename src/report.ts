@@ -1,11 +1,13 @@
 import type { ProviderScanSummary } from "./enhance.js"
-import type { OsaurusModelInfo } from "./types.js"
+import { SAMPLING_KEYS, type OsaurusModelInfo } from "./types.js"
 
 /** The subset of opencode's `Model.Info` the report reads. */
 export interface EffectiveModel {
   id: string
   providerID: string
   limit?: { context?: number; input?: number; output?: number }
+  /** Request-body overrides merged into every call. */
+  body?: Record<string, unknown>
 }
 
 export interface ReportState {
@@ -15,6 +17,8 @@ export interface ReportState {
   discovered: Map<string, OsaurusModelInfo[]>
   /** `"<providerID>/<modelID>"` for models discovery had to create. */
   added: ReadonlySet<string>
+  /** `<providerID>/<modelID>` -> the `limit.context` discovery wrote, if any. */
+  appliedContext?: ReadonlyMap<string, number>
   /** When the scan finished, for the report header. */
   scannedAt?: Date
 }
@@ -46,6 +50,19 @@ function num(value: number | undefined | null): string {
 
 function when(scannedAt: Date | undefined): string {
   return scannedAt ? ` — scanned ${scannedAt.toISOString()}` : ""
+}
+
+/** `temp=0.7 top_p=0.95 top_k=20` for whatever sampling the body carries. */
+function sampling(body: Record<string, unknown> | undefined): string {
+  if (!body) return MISSING
+  const parts: string[] = []
+  for (const key of SAMPLING_KEYS) {
+    const value = body[key]
+    if (typeof value === "number" && Number.isFinite(value)) {
+      parts.push(`${key === "temperature" ? "temp" : key}=${value}`)
+    }
+  }
+  return parts.join(" ") || MISSING
 }
 
 function providerHeading(summary: ProviderScanSummary): string {
@@ -153,8 +170,12 @@ export function renderInfo(state: ReportState, models: readonly EffectiveModel[]
     if (isAdded) added++
     else configured++
 
+    // What discovery meant the context to be. When the state carries the
+    // applied map, a model absent from it was left alone (the user wrote the
+    // limit), so there is nothing to drift from.
+    const intended = state.appliedContext ? state.appliedContext.get(key) : detected
     // A mismatch here means discovery wrote something other than it read.
-    const drifted = detected != null && effective != null && detected !== effective
+    const drifted = intended != null && effective != null && intended !== effective
     const state_ = drifted ? "MISMATCH" : isAdded ? "added by discovery" : "declared in config"
 
     rows.push([
@@ -162,6 +183,7 @@ export function renderInfo(state: ReportState, models: readonly EffectiveModel[]
       model.id,
       num(effective),
       num(model.limit?.output),
+      sampling(model.body),
       state_,
     ])
   }
@@ -176,7 +198,7 @@ export function renderInfo(state: ReportState, models: readonly EffectiveModel[]
   if (rows.length === 0) {
     lines.push("None of the detected models are currently available in opencode.")
   } else {
-    lines.push(table(["provider", "model", "limit.context", "limit.output", "state"], rows))
+    lines.push(table(["provider", "model", "limit.context", "limit.output", "sampling", "state"], rows))
   }
 
   lines.push("")
@@ -188,14 +210,16 @@ export function renderInfo(state: ReportState, models: readonly EffectiveModel[]
     for (const key of unavailable.sort()) lines.push(`  ${key}`)
   }
 
-  const drift = rows.filter((row) => row[4] === "MISMATCH")
+  const drift = rows.filter((row) => row[5] === "MISMATCH")
   if (drift.length > 0) {
     lines.push("")
     lines.push(`MISMATCH: ${drift.length} model(s) hold a context that differs from what /show reported.`)
   }
 
   lines.push("")
-  lines.push("limit.context is read from the host's /show response.")
+  lines.push("limit.context comes from the host's /show response unless the config sets one.")
   lines.push("limit.output is opencode's own default (32000) and is never discovered from Osaurus.")
+  lines.push("sampling holds the temperature/top_p/top_k pushed into each model body from /show.")
+  lines.push("A value already set in the config is never overwritten.")
   return lines.join("\n")
 }

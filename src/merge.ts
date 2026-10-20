@@ -1,21 +1,33 @@
 import type { Model } from "@opencode/plugin"
 import {
   DEFAULT_CONTEXT_LIMIT,
+  SAMPLING_KEYS,
   type OsaurusDiscoveryOptions,
   type OsaurusModelInfo,
+  type OsaurusSamplingParams,
 } from "./types.js"
+import type { UserLimits } from "./userconfig.js"
 
 export interface MergeOptions {
   /** Derive capability flags from `/show`. Default: false. */
   capabilities?: boolean
   /** Keep an existing `limit.context` instead of refreshing it. Default: false. */
   preserveContext?: boolean
+  /** Push discovered sampling params into the model request `body`. Default: true. */
+  sampling?: boolean
+  /**
+   * `limit.context` values the user wrote in an opencode config file, keyed by
+   * `<providerID>/<modelID>`. Discovery never overwrites these.
+   */
+  userLimits?: UserLimits
 }
 
 /** The fields discovery wants to write onto a model. */
 export interface ModelPatch {
   limit?: { context: number }
   capabilities?: Model.Capabilities
+  /** Sampling values to merge into the model request `body`. */
+  sampling?: OsaurusSamplingParams
 }
 
 export interface MergeOutcome {
@@ -53,14 +65,19 @@ export function capabilitiesOf(info: OsaurusModelInfo, enabled: boolean): Model.
  * by writing to it, so a model the config never declared shows up with
  * opencode's own defaults even when `/show` reported nothing about it.
  */
-export function patchFor(info: OsaurusModelInfo, options: MergeOptions = {}): ModelPatch {
+export function patchFor(info: OsaurusModelInfo, options: MergeOptions = {}, providerID?: string): ModelPatch {
   const patch: ModelPatch = {}
 
   // `preserveContext` means "leave limits alone". opencode materialises every
   // model with a default `limit.context`, so a value the user wrote by hand is
   // indistinguishable from that default — the only safe reading of the option
   // is to not write limits at all.
-  if (!options.preserveContext && typeof info.context === "number" && info.context > 0) {
+  //
+  // A `limit.context` the user wrote in a config file is detected separately
+  // (see userconfig.ts) and always wins over the server value.
+  const userLimit =
+    providerID !== undefined ? options.userLimits?.get(`${providerID}/${info.id}`) : undefined
+  if (!options.preserveContext && userLimit === undefined && typeof info.context === "number" && info.context > 0) {
     patch.limit = { context: info.context }
   }
 
@@ -68,16 +85,64 @@ export function patchFor(info: OsaurusModelInfo, options: MergeOptions = {}): Mo
     patch.capabilities = capabilitiesOf(info, true)
   }
 
+  // Sampling values are explicit every request: neither the server's defaults
+  // nor opencode's request shaping is trusted to line up on its own.
+  if (options.sampling === true) {
+    const sampling: OsaurusSamplingParams = {}
+    for (const key of SAMPLING_KEYS) {
+      const value = info.params[key]
+      if (typeof value === "number" && Number.isFinite(value)) sampling[key] = value
+    }
+    if (Object.keys(sampling).length > 0) patch.sampling = sampling
+  }
+
   return patch
 }
 
-/** Apply a patch onto an existing model entry. */
-export function applyPatch(model: Record<string, any>, patch: ModelPatch): string[] {
+/**
+ * Apply a patch onto an existing model entry.
+ *
+ * `providerBody` is the provider-scope request `body` from the config. Model
+ * values override provider values at request time, so writing a key the user
+ * already set at either scope would silently override their configuration —
+ * those keys are skipped instead.
+ *
+ * `written` is what discovery wrote on a previous pass for this model. A value
+ * that still matches it is discovery's own and may be refreshed; a different
+ * value is the user's and is left alone. Without this, a replay would mistake
+ * discovery's own output for user configuration and freeze stale params.
+ */
+export function applyPatch(
+  model: Record<string, any>,
+  patch: ModelPatch,
+  providerBody?: Record<string, unknown>,
+  written?: Record<string, number>,
+): string[] {
   const changed: string[] = []
 
   if (patch.limit && typeof patch.limit.context === "number") {
     model.limit = { ...model.limit, context: patch.limit.context }
     changed.push(`limit.context=${patch.limit.context}`)
+  }
+
+  if (patch.sampling) {
+    const body = (model.body ?? {}) as Record<string, unknown>
+    const write: Record<string, number> = {}
+    for (const [key, value] of Object.entries(patch.sampling)) {
+      if (typeof value !== "number") continue
+      if (body[key] === value) continue
+      // A provider-scope value is inherited at request time; a model-scope
+      // write would shadow it, so it always wins.
+      if (providerBody?.[key] !== undefined) continue
+      // A model-scope value is the user's unless it is exactly what discovery
+      // wrote on the previous pass.
+      if (body[key] !== undefined && written?.[key] !== body[key]) continue
+      write[key] = value
+    }
+    if (Object.keys(write).length > 0) {
+      model.body = { ...body, ...write }
+      for (const [key, value] of Object.entries(write)) changed.push(`body.${key}=${value}`)
+    }
   }
 
   if (patch.capabilities) {
@@ -106,9 +171,10 @@ export function applyPatch(model: Record<string, any>, patch: ModelPatch): strin
 export function patchesFor(
   infos: readonly OsaurusModelInfo[],
   options: MergeOptions = {},
+  providerID?: string,
 ): Map<string, ModelPatch> {
   const patches = new Map<string, ModelPatch>()
-  for (const info of infos) patches.set(info.id, patchFor(info, options))
+  for (const info of infos) patches.set(info.id, patchFor(info, options, providerID))
   return patches
 }
 
@@ -117,6 +183,7 @@ export function mergeOptionsOf(options: OsaurusDiscoveryOptions): MergeOptions {
   return {
     capabilities: options.capabilities === true,
     preserveContext: options.preserveContext === true,
+    sampling: options.sampling !== false,
   }
 }
 

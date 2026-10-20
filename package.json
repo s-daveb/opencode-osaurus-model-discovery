@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "opencode-osaurus-model-discovery",
-  "version": "1.6.0",
-  "description": "OpenCode v2 plugin that discovers Osaurus model context limits and capabilities from the /v1/models and /show endpoints.",
+  "version": "1.7.0",
+  "description": "OpenCode v2 plugin that discovers Osaurus model context limits, sampling parameters, and capabilities from the /v1/models and /show endpoints.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

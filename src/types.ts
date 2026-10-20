@@ -43,6 +43,14 @@ export interface OsaurusSamplingParams {
   [key: string]: number | undefined
 }
 
+/**
+ * The sampling keys discovery pushes into a model's request `body`.
+ *
+ * These are the three the OpenAI-compatible request shape accepts on every
+ * Osaurus host; other parsed keys (`repeat_penalty`, ...) stay report-only.
+ */
+export const SAMPLING_KEYS = ["temperature", "top_p", "top_k"] as const
+
 /** Everything we extract from a single model's `/show` response. */
 export interface OsaurusModelInfo {
   id: string
@@ -107,8 +115,35 @@ export interface OsaurusDiscoveryOptions {
   autoDetectPorts?: number[]
   /**
    * Keep `limit.context` already present on a model instead of refreshing it
-   * from the server. Default: false, i.e. the server value wins — that is the
-   * point of discovery, and opencode's built-in default is a 200k guess.
+   * from the server. Default: false — that is the point of discovery, and
+   * opencode's built-in default is a 200k guess.
+   *
+   * A `limit.context` the user wrote in an opencode config file is always
+   * preserved regardless of this option; this flag additionally stops
+   * discovery from refreshing anything else.
    */
   preserveContext?: boolean
+  /**
+   * Push the `/show` sampling parameters (temperature, top_p, top_k) into the
+   * model's request `body`, so every request carries them explicitly instead
+   * of trusting either side's defaults. Default: true.
+   *
+   * Values already set by the user — on the model or on the provider — always
+   * win; discovery only fills the keys the config left empty.
+   */
+  sampling?: boolean
+  /**
+   * Directory holding the global opencode config. Default:
+   * `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
+   *
+   * Advanced/testing seam; normally not set.
+   */
+  configHome?: string
+  /**
+   * Project directory the config-file walk-up starts from. Default: the
+   * runtime location opencode reports.
+   *
+   * Advanced/testing seam; normally not set.
+   */
+  projectDir?: string
 }

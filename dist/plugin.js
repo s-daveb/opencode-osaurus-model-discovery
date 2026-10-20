@@ -10,7 +10,10 @@ function parseOptions(raw) {
     timeoutMs: typeof opts.timeoutMs === "number" ? opts.timeoutMs : undefined,
     capabilities: opts.capabilities === true,
     autoDetectPorts: Array.isArray(opts.autoDetectPorts) ? opts.autoDetectPorts : DEFAULT_AUTO_DETECT_PORTS,
-    preserveContext: opts.preserveContext === true
+    preserveContext: opts.preserveContext === true,
+    sampling: opts.sampling !== false,
+    configHome: typeof opts.configHome === "string" ? opts.configHome : undefined,
+    projectDir: typeof opts.projectDir === "string" ? opts.projectDir : undefined
   };
 }
 function hostMatches(hostname, baseURL, ports) {
@@ -311,6 +314,9 @@ function createLogger() {
   };
 }
 
+// src/types.ts
+var SAMPLING_KEYS = ["temperature", "top_p", "top_k"];
+
 // src/merge.ts
 function capabilitiesOf(info, enabled) {
   const input = ["text"];
@@ -326,21 +332,52 @@ function capabilitiesOf(info, enabled) {
   }
   return { tools, input, output: ["text"] };
 }
-function patchFor(info, options = {}) {
+function patchFor(info, options = {}, providerID) {
   const patch = {};
-  if (!options.preserveContext && typeof info.context === "number" && info.context > 0) {
+  const userLimit = providerID !== undefined ? options.userLimits?.get(`${providerID}/${info.id}`) : undefined;
+  if (!options.preserveContext && userLimit === undefined && typeof info.context === "number" && info.context > 0) {
     patch.limit = { context: info.context };
   }
   if (options.capabilities === true) {
     patch.capabilities = capabilitiesOf(info, true);
   }
+  if (options.sampling === true) {
+    const sampling = {};
+    for (const key of SAMPLING_KEYS) {
+      const value = info.params[key];
+      if (typeof value === "number" && Number.isFinite(value))
+        sampling[key] = value;
+    }
+    if (Object.keys(sampling).length > 0)
+      patch.sampling = sampling;
+  }
   return patch;
 }
-function applyPatch(model, patch) {
+function applyPatch(model, patch, providerBody, written) {
   const changed = [];
   if (patch.limit && typeof patch.limit.context === "number") {
     model.limit = { ...model.limit, context: patch.limit.context };
     changed.push(`limit.context=${patch.limit.context}`);
+  }
+  if (patch.sampling) {
+    const body = model.body ?? {};
+    const write = {};
+    for (const [key, value] of Object.entries(patch.sampling)) {
+      if (typeof value !== "number")
+        continue;
+      if (body[key] === value)
+        continue;
+      if (providerBody?.[key] !== undefined)
+        continue;
+      if (body[key] !== undefined && written?.[key] !== body[key])
+        continue;
+      write[key] = value;
+    }
+    if (Object.keys(write).length > 0) {
+      model.body = { ...body, ...write };
+      for (const [key, value] of Object.entries(write))
+        changed.push(`body.${key}=${value}`);
+    }
   }
   if (patch.capabilities) {
     const current = model.capabilities ?? {};
@@ -353,16 +390,17 @@ function applyPatch(model, patch) {
   }
   return changed;
 }
-function patchesFor(infos, options = {}) {
+function patchesFor(infos, options = {}, providerID) {
   const patches = new Map;
   for (const info of infos)
-    patches.set(info.id, patchFor(info, options));
+    patches.set(info.id, patchFor(info, options, providerID));
   return patches;
 }
 function mergeOptionsOf(options) {
   return {
     capabilities: options.capabilities === true,
-    preserveContext: options.preserveContext === true
+    preserveContext: options.preserveContext === true,
+    sampling: options.sampling !== false
   };
 }
 
@@ -381,6 +419,18 @@ function num(value) {
 }
 function when(scannedAt) {
   return scannedAt ? ` — scanned ${scannedAt.toISOString()}` : "";
+}
+function sampling(body) {
+  if (!body)
+    return MISSING;
+  const parts = [];
+  for (const key of SAMPLING_KEYS) {
+    const value = body[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      parts.push(`${key === "temperature" ? "temp" : key}=${value}`);
+    }
+  }
+  return parts.join(" ") || MISSING;
 }
 function providerHeading(summary) {
   if (summary.error)
@@ -460,13 +510,15 @@ function renderInfo(state, models) {
       added++;
     else
       configured++;
-    const drifted = detected != null && effective != null && detected !== effective;
+    const intended = state.appliedContext ? state.appliedContext.get(key) : detected;
+    const drifted = intended != null && effective != null && intended !== effective;
     const state_ = drifted ? "MISMATCH" : isAdded ? "added by discovery" : "declared in config";
     rows.push([
       model.providerID,
       model.id,
       num(effective),
       num(model.limit?.output),
+      sampling(model.body),
       state_
     ]);
   }
@@ -479,7 +531,7 @@ function renderInfo(state, models) {
   if (rows.length === 0) {
     lines.push("None of the detected models are currently available in opencode.");
   } else {
-    lines.push(table(["provider", "model", "limit.context", "limit.output", "state"], rows));
+    lines.push(table(["provider", "model", "limit.context", "limit.output", "sampling", "state"], rows));
   }
   lines.push("");
   lines.push(`${rows.length} model(s): ${added} added by discovery, ${configured} declared in config.`);
@@ -489,16 +541,183 @@ function renderInfo(state, models) {
     for (const key of unavailable.sort())
       lines.push(`  ${key}`);
   }
-  const drift = rows.filter((row) => row[4] === "MISMATCH");
+  const drift = rows.filter((row) => row[5] === "MISMATCH");
   if (drift.length > 0) {
     lines.push("");
     lines.push(`MISMATCH: ${drift.length} model(s) hold a context that differs from what /show reported.`);
   }
   lines.push("");
-  lines.push("limit.context is read from the host's /show response.");
+  lines.push("limit.context comes from the host's /show response unless the config sets one.");
   lines.push("limit.output is opencode's own default (32000) and is never discovered from Osaurus.");
+  lines.push("sampling holds the temperature/top_p/top_k pushed into each model body from /show.");
+  lines.push("A value already set in the config is never overwritten.");
   return lines.join(`
 `);
+}
+
+// src/userconfig.ts
+import { promises as fs2 } from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+
+// src/jsonc.ts
+function parseJsonc(input) {
+  return JSON.parse(stripJsonc(input));
+}
+function stripJsonc(input) {
+  let out = "";
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+  for (let i = 0;i < input.length; i++) {
+    const ch = input[i];
+    const next = input[i + 1];
+    if (inLineComment) {
+      if (ch === `
+`) {
+        inLineComment = false;
+        out += ch;
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (inString) {
+      out += ch;
+      if (escaped)
+        escaped = false;
+      else if (ch === "\\")
+        escaped = true;
+      else if (ch === '"')
+        inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return removeTrailingCommas(out);
+}
+function removeTrailingCommas(input) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0;i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      out += ch;
+      if (escaped)
+        escaped = false;
+      else if (ch === "\\")
+        escaped = true;
+      else if (ch === '"')
+        inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j]))
+        j++;
+      if (input[j] === "}" || input[j] === "]") {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+// src/userconfig.ts
+var CONFIG_NAMES = ["opencode.json", "opencode.jsonc"];
+function defaultConfigHome() {
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const base = xdg && xdg.length > 0 ? xdg : path2.join(os2.homedir(), ".config");
+  return path2.join(base, "opencode");
+}
+async function existingConfigs(dir) {
+  const found = [];
+  for (const name of CONFIG_NAMES) {
+    const file = path2.join(dir, name);
+    try {
+      await fs2.access(file);
+      found.push(file);
+    } catch {}
+  }
+  return found;
+}
+async function configFiles(opts = {}) {
+  const files = [];
+  files.push(...await existingConfigs(opts.configHome ?? defaultConfigHome()));
+  const levels = [];
+  const root = opts.projectRoot ? path2.resolve(opts.projectRoot) : undefined;
+  let dir = path2.resolve(opts.projectDir ?? process.cwd());
+  for (;; ) {
+    levels.push(dir);
+    if (root && dir === root)
+      break;
+    const parent = path2.dirname(dir);
+    if (parent === dir)
+      break;
+    dir = parent;
+  }
+  levels.reverse();
+  for (const level of levels)
+    files.push(...await existingConfigs(level));
+  for (const level of levels)
+    files.push(...await existingConfigs(path2.join(level, ".opencode")));
+  return files;
+}
+async function readUserLimits(opts = {}) {
+  const limits = new Map;
+  for (const file of await configFiles(opts)) {
+    let config;
+    try {
+      config = parseJsonc(await fs2.readFile(file, "utf8"));
+    } catch {
+      continue;
+    }
+    for (const rootKey of ["providers", "provider"]) {
+      const providers = config?.[rootKey];
+      if (!providers || typeof providers !== "object")
+        continue;
+      for (const [providerID, provider] of Object.entries(providers)) {
+        const models = provider?.models;
+        if (!models || typeof models !== "object")
+          continue;
+        for (const [modelID, model] of Object.entries(models)) {
+          const context = model?.limit?.context;
+          if (typeof context === "number" && Number.isFinite(context) && context > 0) {
+            limits.set(`${providerID}/${modelID}`, context);
+          }
+        }
+      }
+    }
+  }
+  return limits;
 }
 
 // src/plugin.ts
@@ -515,13 +734,30 @@ var plugin = {
     });
     if (options.enabled === false)
       return;
+    const readLimits = async () => {
+      try {
+        return await readUserLimits({
+          configHome: options.configHome,
+          projectDir: options.projectDir ?? ctx.location?.directory,
+          projectRoot: ctx.location?.project?.canonical
+        });
+      } catch (error) {
+        logger.debug("User config unreadable; server limits win", {
+          error: error instanceof Error ? error.message : String(error)
+        });
+        return new Map;
+      }
+    };
+    let userLimits = await readLimits();
     const patches = new Map;
     const attempted = new Set;
     const added = new Set;
     const discovered = new Map;
+    const appliedContext = new Map;
+    const writtenBody = new Map;
     const scanned = [];
     let scannedAt;
-    const reportState = () => ({ scanned, discovered, added, scannedAt });
+    const reportState = () => ({ scanned, discovered, added, scannedAt, appliedContext });
     const scan = async (candidates) => {
       const pending = candidates.filter((provider) => !!provider.id && !attempted.has(provider.id) && isOsaurusProvider(provider.id, provider, options));
       if (pending.length === 0)
@@ -532,12 +768,12 @@ var plugin = {
         providers: pending.map((provider) => provider.id).join(",")
       });
       const summary = await discoverProviders(pending, options, logger);
-      const mergeOptions = mergeOptionsOf(options);
+      const mergeOptions = { ...mergeOptionsOf(options), userLimits };
       scanned.push(...summary.scanned);
       scannedAt = new Date;
       for (const [providerID, infos] of summary.discovered) {
         discovered.set(providerID, infos);
-        const perProvider = patchesFor(infos, mergeOptions);
+        const perProvider = patchesFor(infos, mergeOptions, providerID);
         if (perProvider.size > 0)
           patches.set(providerID, perProvider);
       }
@@ -570,8 +806,10 @@ var plugin = {
       patches.clear();
       added.clear();
       discovered.clear();
+      appliedContext.clear();
       scanned.length = 0;
       scannedAt = undefined;
+      userLimits = await readLimits();
       const found = await scan(current.filter(isProviderLike));
       if (found > 0) {
         try {
@@ -586,13 +824,28 @@ var plugin = {
     };
     await ctx.model.transform((editor) => {
       for (const [providerID, perProvider] of patches) {
+        const providerBody = editor.provider.get(providerID)?.provider?.body;
         let updated = 0;
         for (const [modelID, patch] of perProvider) {
           if (!editor.get(providerID, modelID))
             added.add(`${providerID}/${modelID}`);
           editor.update(providerID, modelID, (model) => {
-            if (applyPatch(model, patch).length > 0)
+            const key = `${providerID}/${modelID}`;
+            const changed = applyPatch(model, patch, providerBody, writtenBody.get(key));
+            if (changed.length > 0)
               updated++;
+            if (patch.sampling) {
+              const record = {};
+              const body = model.body ?? {};
+              for (const [samplingKey, value] of Object.entries(patch.sampling)) {
+                if (typeof value === "number" && body[samplingKey] === value)
+                  record[samplingKey] = value;
+              }
+              if (Object.keys(record).length > 0)
+                writtenBody.set(key, record);
+            }
+            if (patch.limit)
+              appliedContext.set(key, model.limit?.context ?? patch.limit.context);
           });
         }
         logger.debug("Applied Osaurus models", { provider: providerID, models: perProvider.size, updated });

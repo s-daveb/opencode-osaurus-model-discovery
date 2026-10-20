@@ -5,6 +5,7 @@ import { createLogger } from "./logger.js"
 import { applyPatch, mergeOptionsOf, patchesFor, type ModelPatch } from "./merge.js"
 import { renderDiscovery, renderInfo, type EffectiveModel, type ReportState } from "./report.js"
 import type { OsaurusModelInfo } from "./types.js"
+import { readUserLimits, type UserLimits } from "./userconfig.js"
 
 /**
  * OpenCode v2 plugin entry point.
@@ -47,6 +48,28 @@ const plugin: Plugin.Plugin = {
 
     if (options.enabled === false) return
 
+    /**
+     * `limit.context` values the user wrote in their config. The model editor
+     * only sees the merged value, where a hand-written limit is
+     * indistinguishable from opencode's default, so the files are read
+     * directly. Best-effort: an unreadable config discovers normally.
+     */
+    const readLimits = async (): Promise<UserLimits> => {
+      try {
+        return await readUserLimits({
+          configHome: options.configHome,
+          projectDir: options.projectDir ?? ctx.location?.directory,
+          projectRoot: ctx.location?.project?.canonical,
+        })
+      } catch (error) {
+        logger.debug("User config unreadable; server limits win", {
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return new Map()
+      }
+    }
+    let userLimits = await readLimits()
+
     /** providerID -> modelID -> what discovery wants written. */
     const patches = new Map<string, Map<string, ModelPatch>>()
     const attempted = new Set<string>()
@@ -54,11 +77,15 @@ const plugin: Plugin.Plugin = {
     const added = new Set<string>()
     /** What `/models` + `/show` returned, keyed by provider ID. */
     const discovered = new Map<string, OsaurusModelInfo[]>()
+    /** `<providerID>/<modelID>` -> the `limit.context` discovery actually wrote. */
+    const appliedContext = new Map<string, number>()
+    /** `<providerID>/<modelID>` -> sampling values discovery wrote, to refresh on replay. */
+    const writtenBody = new Map<string, Record<string, number>>()
     /** One entry per provider attempted, successful or not, for the report. */
     const scanned: ProviderScanSummary[] = []
     let scannedAt: Date | undefined
 
-    const reportState = (): ReportState => ({ scanned, discovered, added, scannedAt })
+    const reportState = (): ReportState => ({ scanned, discovered, added, scannedAt, appliedContext })
 
     const scan = async (candidates: readonly ProviderLike[]): Promise<number> => {
       const pending = candidates.filter(
@@ -73,12 +100,12 @@ const plugin: Plugin.Plugin = {
       })
 
       const summary = await discoverProviders(pending, options, logger)
-      const mergeOptions = mergeOptionsOf(options)
+      const mergeOptions = { ...mergeOptionsOf(options), userLimits }
       scanned.push(...summary.scanned)
       scannedAt = new Date()
       for (const [providerID, infos] of summary.discovered) {
         discovered.set(providerID, infos)
-        const perProvider = patchesFor(infos, mergeOptions)
+        const perProvider = patchesFor(infos, mergeOptions, providerID)
         if (perProvider.size > 0) patches.set(providerID, perProvider)
       }
 
@@ -124,8 +151,13 @@ const plugin: Plugin.Plugin = {
       patches.clear()
       added.clear()
       discovered.clear()
+      appliedContext.clear()
       scanned.length = 0
       scannedAt = undefined
+
+      // Pick up a config edit (a hand-written limit, a changed body) without a
+      // restart; the config files are the authority for user-set values.
+      userLimits = await readLimits()
 
       const found = await scan(current.filter(isProviderLike))
       if (found > 0) {
@@ -142,6 +174,10 @@ const plugin: Plugin.Plugin = {
 
     await ctx.model.transform((editor) => {
       for (const [providerID, perProvider] of patches) {
+        // Provider-scope `body` from the config: a key set there is the user's
+        // choice and must not be overridden by a model-scope discovery value.
+        const providerBody = (editor.provider.get(providerID)?.provider as { body?: Record<string, unknown> } | undefined)
+          ?.body
         let updated = 0
         for (const [modelID, patch] of perProvider) {
           // Recorded before the update: `editor.update` materialises the model
@@ -150,7 +186,30 @@ const plugin: Plugin.Plugin = {
           if (!editor.get(providerID, modelID)) added.add(`${providerID}/${modelID}`)
 
           editor.update(providerID, modelID, (model) => {
-            if (applyPatch(model as unknown as Record<string, unknown>, patch).length > 0) updated++
+            const key = `${providerID}/${modelID}`
+            const changed = applyPatch(
+              model as unknown as Record<string, unknown>,
+              patch,
+              providerBody,
+              writtenBody.get(key),
+            )
+            if (changed.length > 0) updated++
+
+            // Remember what discovery put there so a replay can tell its own
+            // value from one the user configured; equal values count either way.
+            if (patch.sampling) {
+              const record: Record<string, number> = {}
+              const body = (model.body ?? {}) as Record<string, unknown>
+              for (const [samplingKey, value] of Object.entries(patch.sampling)) {
+                if (typeof value === "number" && body[samplingKey] === value) record[samplingKey] = value
+              }
+              if (Object.keys(record).length > 0) writtenBody.set(key, record)
+            }
+
+            // What discovery intended `limit.context` to be. The report uses
+            // this rather than the raw /show value, so a limit the user wrote
+            // (and discovery therefore left alone) is not flagged as drift.
+            if (patch.limit) appliedContext.set(key, model.limit?.context ?? patch.limit.context)
           })
         }
         logger.debug("Applied Osaurus models", { provider: providerID, models: perProvider.size, updated })

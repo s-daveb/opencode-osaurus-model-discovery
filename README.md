@@ -1,8 +1,8 @@
 # opencode-osaurus-model-discovery
 
-An [OpenCode](https://opencode.ai) plugin that discovers **context windows** and
-**capabilities** for [Osaurus](https://osaurus.ai) providers, then feeds them
-into opencode at load time.
+An [OpenCode](https://opencode.ai) plugin that discovers **context windows**,
+**capabilities**, and **sampling parameters** for [Osaurus](https://osaurus.ai)
+providers, then feeds them into opencode at load time.
 
 Osaurus exposes richer metadata than a plain OpenAI-compatible `/v1/models`
 response: the model's real context length and default sampling parameters live
@@ -31,8 +31,17 @@ For every Osaurus-backed provider it:
 1. `GET {baseURL}/models` — enumerates the model ids.
 2. `POST {baseURL}/show` with `{ "model": "<id>" }` — reads:
    - `model_info.<arch>.context_length` → the model's `limit.context`
+   - `parameters` → the model's `temperature`, `top_p`, `top_k`, pushed into
+     the model's request `body` so every call carries them explicitly
    - `capabilities` (`["completion","tools","vision","thinking"]`) → optional
      capability flags (`tools`, image input)
+
+Discovery never overwrites a value you configured yourself. In precedence order:
+
+1. **your config** — a `limit.context` or a `body.temperature` / `top_p` /
+   `top_k` you wrote on the model (or provider) wins;
+2. **discovery** — the `/show` values fill in anything you left unset;
+3. **opencode defaults** — only used when neither of the above said anything.
 
 The `/show` payload looks like:
 
@@ -60,7 +69,7 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.0.0",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.7.0",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -70,10 +79,10 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.0.0" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.7.0" -g
 ```
 
-`#v1.0.0` is a Git tag; pin a specific release by changing it. New releases get
+`#v1.7.0` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
 
 ### Migrating from a v1-era config (opencode v1)
@@ -108,6 +117,7 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `enabled`           | `boolean`  | `true`   | Master switch. |
 | `timeoutMs`         | `number`   | `10000`  | Per-request timeout. |
 | `capabilities`      | `boolean`  | `false`  | Also derive `tools` / image-input capability flags from `/show`. |
+| `sampling`          | `boolean`  | `true`   | Push discovered `temperature` / `top_p` / `top_k` into each model's request `body`. |
 | `preserveContext`   | `boolean`  | `false`  | Write no `limit.context` at all, leaving opencode's value in place. |
 | `providers.include` | `string[]` | —        | Only scan these provider ids. |
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
@@ -119,6 +129,44 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 > of 200 000, which is a guess. By default the plugin replaces it with the value
 > the server reports, because that is the entire point of discovery. Set
 > `preserveContext: true` to leave limits entirely alone.
+>
+> A `limit.context` you write in an opencode config file is **always** kept,
+> with or without this option. See [Compacting sooner](#compacting-sooner).
+
+> **`sampling`** — on by default because neither side's defaults are trusted.
+> A key you set yourself — `body.temperature`, `body.top_p`, or `body.top_k`,
+> on the model or at provider scope — is never replaced. Turn the whole feature
+> off with `"sampling": false`.
+
+### Compacting sooner
+
+opencode's automatic compaction fires when a session approaches the model's
+**`limit.context`**:
+`estimated tokens > limit.context − max(output allowance, buffer)`. So lowering
+`limit.context` makes compaction happen earlier — useful for a model that
+degrades long before its advertised window.
+
+Write the limit you want in your config; the plugin will not overwrite it:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "osaurus": {
+      "models": {
+        "raptor-0.6-4b-jang_6m": {
+          // Real window is 1M, but quality falls off long before that.
+          // opencode compacts near this value, not near 1M.
+          "limit": { "context": 65536 }
+        }
+      }
+    }
+  }
+}
+```
+
+`/osaurus-model-info` reports such a row as `declared in config` and does not
+flag it as a mismatch against `/show`.
 
 ### Logging
 
@@ -228,24 +276,26 @@ these cost no tokens. Reporting is done entirely by the plugin's own code.
   up immediately, and a successful rescan reloads the model domain so opencode
   picks up the change.
 - **`/osaurus-model-info`** — what opencode actually holds after discovery:
-  `limit.context`, `limit.output`, and whether each model was declared in your
-  config or created by discovery.
+  `limit.context`, `limit.output`, the `sampling` pushed into each model body,
+  and whether each model was declared in your config or created by discovery.
 
 ```
 Osaurus models in opencode — scanned 2026-10-16T09:00:00.000Z
 
-provider  model                  limit.context  limit.output  state
---------  ---------------------  -------------  ------------  ------------------
-host1     ornith-1.5-9b-mxfp8    262144         32000         declared in config
-host1     raptor-0.6-4b-jang_6m  1048576        32000         added by discovery
+provider  model                  limit.context  limit.output  sampling                    state
+--------  ---------------------  -------------  ------------  --------------------------  ------------------
+host1     ornith-1.5-9b-mxfp8    262144         32000         temp=0.6 top_p=0.95 top_k=20  declared in config
+host1     raptor-0.6-4b-jang_6m  65536          32000         temp=1 top_p=0.95 top_k=-1    declared in config
 
-2 model(s): 1 added by discovery, 1 declared in config.
+2 model(s): 0 added by discovery, 2 declared in config.
 
 Detected but not available (1):
   host1/foundation
 
-limit.context is read from the host's /show response.
+limit.context comes from the host's /show response unless the config sets one.
 limit.output is opencode's own default (32000) and is never discovered from Osaurus.
+sampling holds the temperature/top_p/top_k pushed into each model body from /show.
+A value already set in the config is never overwritten.
 ```
 
 Tables are emitted inside fenced blocks so the columns line up in the chat
@@ -266,9 +316,9 @@ Two details worth knowing:
   them. opencode omits disabled models from its list entirely rather than
   reporting them with a flag.
 
-A model whose effective `limit.context` differs from what `/show` reported is
-flagged `MISMATCH`, which is the row worth watching if you change a host's
-models.
+A model whose effective `limit.context` differs from the value discovery
+applied is flagged `MISMATCH`, which is the row worth watching if you change a
+host's models. A limit you wrote yourself is not drift and is never flagged.
 
 `/osaurus-model-info` reports what opencode holds at the moment you run it. It
 does not rescan on its own — run `/osaurus-model-discovery` first if you have
@@ -307,7 +357,9 @@ already carries them, so nothing is ever reloaded.
 Semantics:
 
 - **`limit.context` is refreshed** from the server for every model that reports
-  one. See `preserveContext` above.
+  one, unless the config already sets it. See `preserveContext` above.
+- **Sampling parameters are written into each model's request `body`** when
+  `sampling` is on (the default); keys you configured yourself are skipped.
 - **Every discovered model is materialised**, including ones whose `/show`
   returned nothing — those keep opencode's own default.
 - **Everything opencode already resolved is preserved** — variants, cost,
@@ -357,6 +409,7 @@ src/
   osaurus.ts  /models + /show client and /show parsing
   merge.ts    What discovery wants to write onto a model
   report.ts   Renders the two session-command reports
+  userconfig.ts  Reads user-written limit.context values from the config files
   auth.ts     Reads opencode's auth store: OPENCODE_AUTH_CONTENT, the SQLite
               credential table, auth.json, then auth.json.old
   config.ts   Options parsing + provider detection
