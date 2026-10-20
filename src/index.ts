@@ -30,4 +30,11 @@ export { renderDiscovery, renderInfo } from "./report.js"
 export type { EffectiveModel, ReportState } from "./report.js"
 export { createLogger, SERVICE } from "./logger.js"
 export type { PluginLogger } from "./logger.js"
+export {
+  REPORT_KEY,
+  REPORT_KEY_PREFIX,
+  isReportChannelEntry,
+  isReportChannelMap,
+} from "./channel.js"
+export type { ReportChannelEntry, ReportChannelMap } from "./channel.js"
 export * from "./types.js"

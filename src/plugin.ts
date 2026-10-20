@@ -1,4 +1,5 @@
 import type { Model, Plugin } from "@opencode/plugin"
+import { REPORT_KEY, type ReportChannelEntry, type ReportChannelMap } from "./channel.js"
 import { isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
 import { discoverProviders, type ProviderScanSummary } from "./enhance.js"
 import { createLogger } from "./logger.js"
@@ -240,36 +241,58 @@ const plugin: Plugin.Plugin = {
     // Session commands for inspecting what the plugin found and what opencode
     // ended up holding. Both render from the same state the transform writes.
     //
-    // They post through `session.synthetic`, never `session.prompt`, because a
-    // prompt is a request for the model to answer and would spend a turn on a
-    // table the model cannot add anything to.
+    // The rendered text does not go into the transcript directly. A server
+    // plugin's `ctx.session` excludes `shell` and `ctx.shell` is hook-only, so
+    // the only output primitive here is a `synthetic` notice, which the chat
+    // draws as a detached grey block. Instead the report is published to plugin
+    // storage and the TUI plugin renders it as a shell row, which interleaves in
+    // transcript order. See ./channel.ts.
     //
-    // `resume: false` is what actually keeps the agent loop out of it. Synthetic
-    // input is not a passive transcript write: the endpoint "schedules execution
-    // unless resume is false", so leaving resume unset lets the model reply to a
-    // report it had no part in producing.
-    //
-    // A report has to arrive as `description`, not just `text`, or the chat shows
-    // nothing at all: a client draws a synthetic message as a notice whose body is
-    // the description, and the transcript reducer drops the row outright when the
-    // description is empty. `text` is what a promoted message would hand the model,
-    // so the report goes in both.
-    const post = async (sessionID: string, text: string, delivery: "steer" | "queue") => {
-      await ctx.session.synthetic({ sessionID, text, description: notice(text), delivery, resume: false })
+    // A report has to arrive in transcript order relative to other rows, so the
+    // TUI is given a monotonic sequence per session: it renders only entries
+    // newer than the last it saw, which keeps replayed storage updates from
+    // posting duplicates.
+    const reportSeq = new Map<string, number>()
+
+    const post = async (sessionID: string, text: string, title: string): Promise<void> => {
+      const seq = (reportSeq.get(sessionID) ?? 0) + 1
+      reportSeq.set(sessionID, seq)
+      const entry: ReportChannelEntry = {
+        sessionID,
+        seq,
+        // A shell row prints raw terminal output, not markdown, so the fence
+        // markers that keep the table monospaced in a renderer would show up as
+        // literal backticks. The terminal is already monospaced, so the column
+        // alignment survives without them. See ./plugin.ts notice().
+        text: notice(text),
+        title,
+        at: new Date().toISOString(),
+      }
+      // Read-modify-write: the map holds every session's latest report, so a
+      // second session's report must not drop the first. Storage here is a
+      // plain key/value store with no atomic update, and the server plugin is
+      // the only writer, so a read followed by a set is sufficient.
+      const current = await ctx.storage.get(REPORT_KEY)
+      const map =
+        current && typeof current === "object" && !Array.isArray(current)
+          ? (current as unknown as ReportChannelMap)
+          : {}
+      map[sessionID] = entry
+      await ctx.storage.set(REPORT_KEY, map as unknown as Parameters<typeof ctx.storage.set>[1])
     }
 
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
         description: "Rescan every Osaurus host and show what was detected",
-        execute: async ({ sessionID, delivery }) => {
+        execute: async ({ sessionID }) => {
           const result = await rescan()
           await post(
             sessionID,
             result.ok
               ? renderDiscovery(reportState())
               : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.\n\n${renderDiscovery(reportState())}`,
-            delivery,
+            "osaurus-model-discovery",
           )
         },
       })
@@ -277,9 +300,9 @@ const plugin: Plugin.Plugin = {
       editor.add({
         name: "osaurus-model-info",
         description: "Show the model limits opencode holds for Osaurus providers",
-        execute: async ({ sessionID, delivery }) => {
+        execute: async ({ sessionID }) => {
           const listed = (await ctx.model.list()) as { data?: EffectiveModel[] } | undefined
-          await post(sessionID, renderInfo(reportState(), listed?.data ?? []), delivery)
+          await post(sessionID, renderInfo(reportState(), listed?.data ?? []), "osaurus-model-info")
         },
       })
     })
@@ -291,11 +314,12 @@ function isProviderLike(value: unknown): value is ProviderLike {
 }
 
 /**
- * Turn a report into the notice body the transcript actually draws.
+ * Turn a report into the plain text a shell row prints.
  *
- * The notice is plain text, so the fence markers that keep the table monospaced
- * in a markdown renderer would show up as literal backticks. The terminal is
- * already monospaced, so the column alignment survives without them.
+ * A report is authored as markdown, where a fenced block keeps the table
+ * monospaced. A shell row prints raw terminal output, so those fence markers
+ * would appear as literal backticks. The terminal is already monospaced, so the
+ * column alignment survives once they are removed.
  */
 export function notice(report: string): string {
   return report.replace(/^```[a-z]*$/gm, "").trim()

@@ -6,6 +6,7 @@ import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { DatabaseSync } from "node:sqlite"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
+import { REPORT_KEY } from "../src/channel.js"
 import { applyPatch } from "../src/merge.js"
 import { fetchModelIds, scanModels } from "../src/osaurus.js"
 
@@ -116,7 +117,8 @@ function harness(options: {
   const transforms: Array<(editor: unknown) => void> = []
   const commandTransforms: Array<(editor: unknown) => void> = []
   const commands = new Map<string, any>()
-  const posts: Array<{ text: string; description: string; resume: boolean | undefined }> = []
+  /** Shared plugin storage, standing in for the store the TUI reads. */
+  const storage = new Map<string, unknown>()
   let reloads = 0
   let writes = 0
 
@@ -210,17 +212,24 @@ function harness(options: {
       prompt: async () => {
         throw new Error("commands must not use session.prompt; that starts a model turn")
       },
-      synthetic: async (input: { text: string; description?: string; resume?: boolean }) => {
-        // `resume` unset is the trap: the synthetic endpoint schedules the agent
-        // loop unless it is explicitly false.
-        if (input.resume !== false) throw new Error("synthetic posted with resume unset; the model would reply")
-        // The transcript reducer drops a synthetic row whose description is empty,
-        // so a report posted as text alone renders nothing at all.
-        if (!input.description?.trim())
-          throw new Error("synthetic posted without a description; the chat would render nothing")
-        posts.push({ text: input.text, description: input.description, resume: input.resume })
-        return {}
+      // Commands must not post a synthetic notice either: the report is handed
+      // to the TUI through plugin storage so it can be rendered as a shell row
+      // that interleaves in transcript order. Reaching this is a regression.
+      synthetic: async () => {
+        throw new Error("commands must not use session.synthetic; reports go through the TUI channel")
       },
+    },
+    storage: {
+      // Shared plugin storage: the server writes, the TUI reads. Keyed exactly
+      // as the real store is, so a key mismatch shows up as a failing test.
+      get: async (key: string) => storage.get(key),
+      set: async (key: string, value: unknown) => {
+        storage.set(key, value)
+      },
+      remove: async (key: string) => {
+        storage.delete(key)
+      },
+      scan: async () => ({ entries: [] }),
     },
   }
 
@@ -233,20 +242,27 @@ function harness(options: {
     ctx,
     state,
     commands,
-    posts,
+    storage,
     get reloads() {
       return reloads
     },
     models(providerID: string) {
       return state.get(providerID) ?? new Map<string, any>()
     },
-    /** Run a registered command and return the text it printed. */
+    /** The report the command published for a session, as the TUI would read it. */
+    published(sessionID = "ses_test") {
+      const map = storage.get(REPORT_KEY) as
+        | Record<string, { sessionID: string; title: string; text: string; seq: number }>
+        | undefined
+      return map?.[sessionID]
+    },
+    /** Run a registered command and return the report it published. */
     async runCommand(name: string): Promise<string> {
       const definition = commands.get(name)
       if (!definition) throw new Error(`command not registered: ${name}`)
-      posts.length = 0
+      storage.clear()
       await definition.execute({ sessionID: "ses_test", delivery: "steer" } as never)
-      return posts.map((post) => post.text).join("\n")
+      return this.published()?.text ?? ""
     },
     /**
      * What opencode does: load plugins, then replay the model transforms.
@@ -539,50 +555,69 @@ describe("report commands", () => {
   })
 
   test("the report commands never request a model reply", async () => {
-    // session.prompt throws in the harness, and synthetic throws unless resume is
-    // explicitly false, so both reaching either command is the assertion.
+    // session.prompt and session.synthetic both throw in the harness: commands
+    // must not run a model turn, and must not post the grey notice the shell-row
+    // channel exists to replace. Reaching either is the assertion.
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()
 
-    // runCommand resets the captured posts each call, so read what it returns.
+    // runCommand clears storage each call, so read what it returns.
     const discovery = await h.runCommand("osaurus-model-discovery")
     const info = await h.runCommand("osaurus-model-info")
 
     expect(discovery).toContain("Osaurus model discovery")
     expect(info).toContain("Osaurus models in opencode")
-    expect(h.posts).toHaveLength(1)
-    expect(h.posts[0].text).toBe(info)
-    expect(h.posts[0].resume).toBe(false)
+    // The last command published exactly one entry, for the invoking session.
+    expect(h.published()?.text).toBe(info)
   })
 
-  test("the report is posted as a description, which is what the chat draws", async () => {
-    // A synthetic message is drawn as a notice whose body is its description, and
-    // the transcript drops the row when the description is empty. A report posted
-    // as text alone is therefore invisible, which is the whole regression.
+  test("the report is published for the TUI to render as a shell row", async () => {
+    // The server cannot post a shell row (its session API excludes `shell`) and a
+    // synthetic notice is drawn as a detached grey block. So the report is handed
+    // to the TUI through plugin storage, keyed by session and carrying a monotonic
+    // sequence so a replayed update cannot post a duplicate row.
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()
 
     const out = await h.runCommand("osaurus-model-info")
-    const post = h.posts[0]
+    const entry = h.published()
 
-    expect(post.description.trim()).not.toBe("")
-    expect(post.description).toContain("Osaurus models in opencode")
-    expect(post.description).toContain("host1")
-    // The notice is plain text rather than markdown, so fence markers would show
-    // up as literal backticks.
-    expect(post.description).not.toMatch(/^```$/m)
+    expect(entry).toBeDefined()
+    expect(entry?.sessionID).toBe("ses_test")
+    expect(entry?.title).toBe("osaurus-model-info")
+    expect(entry?.seq).toBe(1)
+    expect(entry?.text).toBe(out)
+    expect(entry?.text).toContain("host1")
   })
 
-  test("the report renders as a fenced table so columns line up in chat", async () => {
+  test("a second report for a session advances the sequence", async () => {
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    // Two invocations in the same session: the TUI keeps only the newer one and
+    // relies on the sequence rising to tell them apart.
+    const first = await h.runCommand("osaurus-model-discovery")
+    const firstEntry = h.published()
+    const second = await h.runCommand("osaurus-model-info")
+    const secondEntry = h.published()
+
+    expect(firstEntry?.text).toBe(first)
+    expect(secondEntry?.text).toBe(second)
+    expect(secondEntry!.seq).toBeGreaterThan(firstEntry!.seq)
+  })
+
+  test("the published report has no markdown fences, which a shell row would print literally", async () => {
+    // The report is authored as fenced markdown so a renderer keeps the table
+    // monospaced. A shell row prints raw terminal output instead, so the fences
+    // must be stripped before publishing or they show up as literal backticks.
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()
 
     for (const name of ["osaurus-model-discovery", "osaurus-model-info"]) {
       const out = await h.runCommand(name)
-      const fences = out.match(/^```$/gm) ?? []
-      // Every table is opened and closed.
-      expect(fences.length % 2).toBe(0)
-      expect(fences.length).toBeGreaterThan(0)
+      expect(out).not.toMatch(/^```[a-z]*$/m)
+      // The table itself survives; only the surrounding fence markers are gone.
+      expect(out).toContain("model")
     }
   })
 

@@ -1,5 +1,6 @@
 node_modules/
 dist/*
 !dist/plugin.js
+!dist/tui.js
 *.log
 .DS_Store

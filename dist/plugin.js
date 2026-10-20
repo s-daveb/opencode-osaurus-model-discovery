@@ -1,3 +1,7 @@
+// src/channel.ts
+var REPORT_KEY_PREFIX = "osaurus-model-discovery.report";
+var REPORT_KEY = `${REPORT_KEY_PREFIX}.all`;
+
 // src/config.ts
 var DEFAULT_AUTO_DETECT_PORTS = [1337];
 function parseOptions(raw) {
@@ -866,26 +870,39 @@ var plugin = {
         }
       })();
     });
-    const post = async (sessionID, text, delivery) => {
-      await ctx.session.synthetic({ sessionID, text, description: notice(text), delivery, resume: false });
+    const reportSeq = new Map;
+    const post = async (sessionID, text, title) => {
+      const seq = (reportSeq.get(sessionID) ?? 0) + 1;
+      reportSeq.set(sessionID, seq);
+      const entry = {
+        sessionID,
+        seq,
+        text: notice(text),
+        title,
+        at: new Date().toISOString()
+      };
+      const current = await ctx.storage.get(REPORT_KEY);
+      const map = current && typeof current === "object" && !Array.isArray(current) ? current : {};
+      map[sessionID] = entry;
+      await ctx.storage.set(REPORT_KEY, map);
     };
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
         description: "Rescan every Osaurus host and show what was detected",
-        execute: async ({ sessionID, delivery }) => {
+        execute: async ({ sessionID }) => {
           const result = await rescan();
           await post(sessionID, result.ok ? renderDiscovery(reportState()) : `Provider inventory could not be read (${result.reason}). Showing the last successful scan.
 
-${renderDiscovery(reportState())}`, delivery);
+${renderDiscovery(reportState())}`, "osaurus-model-discovery");
         }
       });
       editor.add({
         name: "osaurus-model-info",
         description: "Show the model limits opencode holds for Osaurus providers",
-        execute: async ({ sessionID, delivery }) => {
+        execute: async ({ sessionID }) => {
           const listed = await ctx.model.list();
-          await post(sessionID, renderInfo(reportState(), listed?.data ?? []), delivery);
+          await post(sessionID, renderInfo(reportState(), listed?.data ?? []), "osaurus-model-info");
         }
       });
     });

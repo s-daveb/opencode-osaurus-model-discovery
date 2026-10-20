@@ -62,14 +62,14 @@ never listed.
 ## Install
 
 Install straight from Git. opencode clones the repo (build scripts are **not**
-run) and loads the committed, self-contained bundle `dist/plugin.js`:
+run) and loads the committed, self-contained bundles:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.7.0",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.0",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -79,11 +79,50 @@ run) and loads the committed, self-contained bundle `dist/plugin.js`:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.7.0" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.0" -g
 ```
 
-`#v1.7.0` is a Git tag; pin a specific release by changing it. New releases get
+`#v1.8.0` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
+
+### The plugin has two halves, and both must load
+
+This plugin ships **a server half and a TUI half**, and the transcript output
+depends on both:
+
+| Half | Entry | What it does |
+|------|-------|--------------|
+| Server | `dist/plugin.js` (`./server` export) | Runs discovery, the model transform, and the `/osaurus-model-*` commands. |
+| TUI | `dist/tui.js` (`./tui` export) | Renders each command's report as a **shell row** in the transcript. |
+
+**You do not install them separately.** A plugin listed in `opencode.json(c)`
+that exposes a `./tui` export has its TUI component loaded by the CLI
+automatically — the CLI reads the active plugin list from the connected server,
+so this works against a remote server too. Adding the package once installs both
+halves. (Adding it to `cli.json` as well is unnecessary and is only for
+CLI-only plugins.)
+
+If the TUI half does **not** load, the server commands still run, but their
+report is published to plugin storage and nothing draws it — so you see no
+output at all. If you see no output from `/osaurus-model-*`, check that the
+package's `./tui` export resolves (see [Troubleshooting](#troubleshooting-the-tui-half)).
+
+### Installing from a local checkout
+
+For development, a local directory works, but note one opencode v2 quirk: a
+**bare directory path in the `plugins` array is resolved but not loaded**, while
+a **discovered** plugin directory is loaded reliably. Prefer the discovered
+layout, which keeps both halves together exactly as a package does:
+
+```text
+~/.config/opencode/plugins/osaurus/
+  index.ts   # export { default } from "<checkout>/dist/plugin.js"
+  tui.ts     # export { default } from "<checkout>/dist/tui.js"
+```
+
+Each `tui.ts` sits beside the `index.ts` that references it; opencode
+auto-discovers both from the global config directory. See
+[Layout](#layout) for what to put in them.
 
 ### Migrating from a v1-era config (opencode v1)
 
@@ -264,10 +303,7 @@ Sample output:
 
 ## Session commands
 
-Two slash commands are registered wherever the plugin loads. Both post their
-output as a **synthetic session message** with `resume: false`, which lands the
-report in the chat and starts no model turn — nothing is sent to the model, so
-these cost no tokens. Reporting is done entirely by the plugin's own code.
+Two slash commands are registered wherever the plugin loads:
 
 - **`/osaurus-model-discovery`** — **rescans every Osaurus host**, then reports
   what it found: every host it tried, what `/models` listed, and what `/show`
@@ -278,6 +314,9 @@ these cost no tokens. Reporting is done entirely by the plugin's own code.
 - **`/osaurus-model-info`** — what opencode actually holds after discovery:
   `limit.context`, `limit.output`, the `sampling` pushed into each model body,
   and whether each model was declared in your config or created by discovery.
+
+Running a command sends **nothing** to the model, so it costs no tokens.
+Reporting is done entirely by the plugin's own code.
 
 ```
 Osaurus models in opencode — scanned 2026-10-16T09:00:00.000Z
@@ -298,13 +337,31 @@ sampling holds the temperature/top_p/top_k pushed into each model body from /sho
 A value already set in the config is never overwritten.
 ```
 
-Tables are emitted inside fenced blocks so the columns line up in the chat
-instead of rendering ragged in proportional text.
+### How the output is rendered
 
-`resume: false` is load-bearing here. `POST /session/{id}/synthetic` "schedules
-execution unless `resume` is false" — synthetic input is not a passive
-transcript write, so posting it without that flag lets the model answer a report
-it had no part in producing.
+The report is drawn as a **shell row** in the transcript, not as a grey
+`synthetic` notice. That is deliberate: a synthetic notice is rendered as a
+detached block that does not interleave with other rows, while a shell row sits
+in transcript order alongside the commands around it.
+
+This takes both plugin halves, and the split is forced by the API:
+
+- A **server** plugin cannot post a shell row. Its `ctx.session` deliberately
+  omits `shell`, and its `ctx.shell` is a hook-only domain — so a server plugin's
+  only output primitive is a `synthetic` notice.
+- A **TUI** plugin *can* post a shell row, via the full client's
+  `session.shell()`.
+
+So the server half runs the command and publishes the rendered report to plugin
+storage; the TUI half watches that channel and posts the report as a shell row
+into the session the command was invoked from. The row's displayed command is a
+tidy `echo <base64> | base64 -d`, which keeps the table's newlines and quotes off
+the command line.
+
+The channel is a single durable storage key, `osaurus-model-discovery.report.all`,
+holding a per-session map with a monotonic sequence number. The sequence is what
+stops a replayed storage update from posting a duplicate row. See
+[`src/channel.ts`](./src/channel.ts) for the contract.
 
 Two details worth knowing:
 
@@ -328,6 +385,20 @@ The rescan is opt-in per invocation, so it costs one `/models` plus one `/show`
 per model per host, once, when you ask for it. If the provider inventory cannot
 be read, the previous scan is kept and reported under a warning rather than
 being blanked.
+
+### Troubleshooting the TUI half
+
+If `/osaurus-model-*` runs but shows nothing, the TUI half is not loaded. Check
+in this order:
+
+1. **The `./tui` export resolves.** `dist/tui.js` must exist and be committed —
+   it is the TUI half. A package built without it has only a server entry.
+2. **The CLI reconciled it.** In `~/.local/share/opencode/log/opencode.log`,
+   filter `role=cli` and look for `plugin reconciliation completed`; the plugin
+   count should include this plugin.
+3. **No setup error.** Filter for `plugin operation failed` naming
+   `osaurus-model-discovery.tui`. A storage-key error surfaces there, which is
+   how an invalid key reports itself.
 
 ## How it works
 
@@ -383,28 +454,43 @@ for (const info of infos) {
 npm install
 npm run typecheck   # tsc --noEmit, covers src/ and test/
 npm test            # bun test, spins up a fake Osaurus host
-npm run compile     # tsc + bun build -> single-file dist/plugin.js
+npm run compile     # tsc + bun build -> dist/plugin.js and dist/tui.js
 ```
+
+`compile` produces **two** bundles:
+
+- `dist/plugin.js` — the server half (single file, no runtime deps).
+- `dist/tui.js` — the TUI half, with `@opencode/plugin/tui/plugin` left external
+  so opencode resolves its own copy at load time.
 
 > **Why `dist/plugin.js` and not the project root?** opencode imports the
 > referenced module and validates its default export. The package root resolves
 > to `dist/index.js`, which also exports the library surface; `dist/plugin.js` is
 > a single bundled file whose only export is the plugin definition. The package
-> declares an `"./server"` export pointing at `dist/plugin.js`, so installing by
-> package name or Git works too.
+> declares `"./server"` → `dist/plugin.js` and `"./tui"` → `dist/tui.js`, so
+> installing by package name or Git loads both halves.
 >
 > **Why no `build`/`prepare` script?** When opencode installs a plugin from Git,
 > its installer runs a dependency "prepare" step for packages that declare a
-> `build`, `prepare`, or similar lifecycle script. The committed bundle means no
+> `build`, `prepare`, or similar lifecycle script. The committed bundles mean no
 > build is needed at install time, so the build task is intentionally named
 > `compile` to skip that step. Rebuild only for local development.
+
+> **The TUI bundle and `solid-js`.** `@opencode/plugin/tui` re-exports from
+> `solid.js`, and importing the package root drags in `solid-js`, which is only
+> needed when a plugin renders JSX. This plugin renders no JSX, so the TUI entry
+> imports the deep path `@opencode/plugin/tui/plugin` (just `define`, an identity
+> function) and marks it external. That keeps `dist/tui.js` free of a
+> `solid-js` dependency.
 
 ## Layout
 
 ```
 src/
   index.ts    Public exports
-  plugin.ts   OpenCode v2 plugin entry (id + setup, model transform)
+  channel.ts  Server -> TUI report channel: storage key + payload contract
+  plugin.ts   OpenCode v2 server plugin entry (id + setup, model transform)
+  tui.ts      OpenCode v2 TUI plugin entry: renders reports as shell rows
   enhance.ts  Orchestrates scanning across providers
   osaurus.ts  /models + /show client and /show parsing
   merge.ts    What discovery wants to write onto a model
