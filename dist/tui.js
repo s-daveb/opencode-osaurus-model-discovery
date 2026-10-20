@@ -1,4 +1,6 @@
 // src/tui.ts
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { define } from "@opencode/plugin/tui/plugin";
 
 // src/channel.ts
@@ -33,9 +35,16 @@ var OsaurusReport = Rpc.define({
 });
 
 // src/tui.ts
-function shellCommandFor(entry) {
-  const encoded = Buffer.from(entry.text, "utf8").toString("base64");
-  return `echo ${encoded} | base64 -d`;
+var reportPath = "/tmp/opencode/osaurus-report.txt";
+async function shellCommandFor(entry) {
+  try {
+    await mkdir(dirname(reportPath), { recursive: true });
+    await writeFile(reportPath, entry.text);
+    return `cat ${reportPath}`;
+  } catch {
+    const encoded = Buffer.from(entry.text, "utf8").toString("base64");
+    return `echo ${encoded} | base64 -d`;
+  }
 }
 var tui_default = define({
   id: "osaurus-model-discovery.tui",
@@ -51,7 +60,7 @@ var tui_default = define({
       rendered.set(entry.sessionID, entry.seq);
       await context.client.session.shell({
         sessionID: entry.sessionID,
-        command: shellCommandFor(entry)
+        command: await shellCommandFor(entry)
       });
     };
     const reports = context.client.rpc(OsaurusReport);

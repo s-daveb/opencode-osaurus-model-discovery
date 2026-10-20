@@ -69,7 +69,7 @@ run) and loads the committed, self-contained bundles:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.1",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.2",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -79,10 +79,10 @@ run) and loads the committed, self-contained bundles:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.1" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.2" -g
 ```
 
-`#v1.8.1` is a Git tag; pin a specific release by changing it. New releases get
+`#v1.8.2` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
 
 ### The plugin has two halves, and both must load
@@ -356,8 +356,13 @@ So the server half runs the command and emits the rendered report over the
 **plugin RPC** (`ctx.rpc.register`, then `registration.events.emit("report", …)`);
 the TUI half subscribes with `context.client.rpc(…).events.on("report", …)` and
 posts the report as a shell row into the session the command was invoked from.
-The row's displayed command is a tidy `echo <base64> | base64 -d`, which keeps
-the table's newlines and quotes off the command line.
+The row's displayed command is a short, readable `cat /tmp/opencode/osaurus-report.txt`.
+The TUI writes the report text to that scratch file just before posting the row,
+so the table's newlines and quotes never sit on the command line. The file is
+overwritten on every report; each row's output is frozen into the transcript at
+execution time, so later overwrites cannot alter already-rendered rows. If the
+file cannot be written, the TUI falls back to carrying the text as base64 on the
+command line (`echo <base64> | base64 -d`), so the report still renders.
 
 The event carries the target session and a monotonic per-session sequence, so two
 TUI instances on the same session cannot both write a duplicate row. RPC event
@@ -397,9 +402,9 @@ in this order:
 2. **The CLI reconciled it.** In `~/.local/share/opencode/log/opencode.log`,
    filter `role=cli` and look for `plugin reconciliation completed`; the plugin
    count should include this plugin.
-3. **No setup error.** Filter for `plugin operation failed` naming
-   `osaurus-model-discovery.tui`. A storage-key error surfaces there, which is
-   how an invalid key reports itself.
+3. **No setup error.** Filter for `plugin operation failed` or an unhandled
+   error naming `osaurus-model-discovery.tui` — a broken subscription or an
+   unexpected context surfaces there.
 
 > **Earlier v1.8.0 installs.** `v1.8.0` bridged the two halves with plugin
 > storage and produced no visible output: the server's `ctx.storage` and the
