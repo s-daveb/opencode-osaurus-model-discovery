@@ -34,6 +34,16 @@ import { readUserLimits, type UserLimits } from "./userconfig.js"
  * during `setup` and the result is captured in `patches`. Nothing is reloaded:
  * the transform's first pass already has the data.
  */
+/**
+ * The runtime fills `ctx.location` in for plugin sessions, but the current
+ * RPC typings only declare a bare `Info`, so the fields are read through a
+ * structural cast.
+ */
+interface PluginLocationLike {
+  directory?: string
+  project?: { canonical?: string }
+}
+
 const plugin: Plugin.Plugin = {
   id: "osaurus-model-discovery",
 
@@ -57,11 +67,12 @@ const plugin: Plugin.Plugin = {
      * directly. Best-effort: an unreadable config discovers normally.
      */
     const readLimits = async (): Promise<UserLimits> => {
+      const location = ctx.location as PluginLocationLike | undefined
       try {
         return await readUserLimits({
           configHome: options.configHome,
-          projectDir: options.projectDir ?? ctx.location?.directory,
-          projectRoot: ctx.location?.project?.canonical,
+          projectDir: options.projectDir ?? location?.directory,
+          projectRoot: location?.project?.canonical,
         })
       } catch (error) {
         logger.debug("User config unreadable; server limits win", {
@@ -201,7 +212,8 @@ const plugin: Plugin.Plugin = {
             // value from one the user configured; equal values count either way.
             if (patch.sampling) {
               const record: Record<string, number> = {}
-              const body = (model.body ?? {}) as Record<string, unknown>
+              const named = model as unknown as { body?: Record<string, unknown>; limit?: { context?: number } }
+              const body = named.body ?? {}
               for (const [samplingKey, value] of Object.entries(patch.sampling)) {
                 if (typeof value === "number" && body[samplingKey] === value) record[samplingKey] = value
               }
@@ -211,7 +223,10 @@ const plugin: Plugin.Plugin = {
             // What discovery intended `limit.context` to be. The report uses
             // this rather than the raw /show value, so a limit the user wrote
             // (and discovery therefore left alone) is not flagged as drift.
-            if (patch.limit) appliedContext.set(key, model.limit?.context ?? patch.limit.context)
+            if (patch.limit) {
+              const named = model as unknown as { limit?: { context?: number } }
+              appliedContext.set(key, named.limit?.context ?? patch.limit.context)
+            }
           })
         }
         logger.debug("Applied Osaurus models", { provider: providerID, models: perProvider.size, updated })
