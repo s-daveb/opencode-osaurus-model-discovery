@@ -6,6 +6,7 @@ import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { DatabaseSync } from "node:sqlite"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
+import { isOsaurusProvider, parseOptions } from "../src/config.js"
 import { applyPatch } from "../src/merge.js"
 import { fetchModelIds, scanModels } from "../src/osaurus.js"
 
@@ -1016,5 +1017,25 @@ describe("applyPatch sampling replay", () => {
 
     expect(changed).toEqual([])
     expect(model.body).toBeUndefined()
+  })
+})
+
+describe("provider detection", () => {
+  const opts = parseOptions(undefined)
+  const detected = (baseURL: string) =>
+    isOsaurusProvider("host", { id: "host", settings: { baseURL } }, opts)
+
+  test("the hosted agent endpoint and its per-address subdomains are Osaurus", () => {
+    expect(detected("https://agent.osaurus.ai/v1")).toBe(true)
+    // Anonymized per-address subdomain; real ones look like an EVM address.
+    expect(detected("https://0xdeadbeefcafebabe000000000000000000000000.agent.osaurus.ai/v1")).toBe(true)
+    expect(detected("https://eu.agent.osaurus.ai:8080/v1")).toBe(true)
+  })
+
+  test("lookalike hostnames are not", () => {
+    expect(detected("https://not-agent.osaurus.ai/v1")).toBe(false)
+    expect(detected("https://fake.agentosaurus.ai/v1")).toBe(false)
+    expect(detected("https://osaurus.ai.fake.dev/v1")).toBe(false)
+    expect(detected("https://example.com/v1")).toBe(false)
   })
 })

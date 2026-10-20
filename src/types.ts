@@ -93,7 +93,8 @@ export interface OsaurusDiscoveryOptions {
   enabled?: boolean
   /**
    * Explicitly force/deny scanning of a provider. When omitted, Osaurus
-   * providers are auto-detected by baseURL (port 1337 or *.local host).
+   * providers are auto-detected by baseURL (port 1337, or an `*.local` or
+   * `agent.osaurus.ai` host).
    */
   providers?: {
     include?: string[]

@@ -1,5 +1,6 @@
 // src/config.ts
 var DEFAULT_AUTO_DETECT_PORTS = [1337];
+var OSAURUS_HOSTS = ["agent.osaurus.ai"];
 function parseOptions(raw) {
   const opts = raw ?? {};
   return {
@@ -19,6 +20,10 @@ function parseOptions(raw) {
 function hostMatches(hostname, baseURL, ports) {
   if (hostname.endsWith(".local"))
     return true;
+  for (const host of OSAURUS_HOSTS) {
+    if (hostname === host || hostname.endsWith(`.${host}`))
+      return true;
+  }
   try {
     const url = new URL(baseURL);
     if (url.port && ports.includes(Number(url.port)))
@@ -465,8 +470,8 @@ function renderDiscovery(state) {
   if (state.scanned.length === 0) {
     lines.push("No Osaurus-backed providers were found, so nothing was scanned.");
     lines.push("");
-    lines.push("A provider qualifies when its baseURL host ends in .local, its port is in");
-    lines.push("autoDetectPorts (default [1337]), or settings.osaurus is true.");
+    lines.push("A provider qualifies when its baseURL host ends in .local or .agent.osaurus.ai, its");
+    lines.push("port is in autoDetectPorts (default [1337]), or settings.osaurus is true.");
     return lines.join(`
 `);
   }
@@ -758,11 +763,12 @@ var plugin = {
     if (options.enabled === false)
       return;
     const readLimits = async () => {
+      const location = ctx.location;
       try {
         return await readUserLimits({
           configHome: options.configHome,
-          projectDir: options.projectDir ?? ctx.location?.directory,
-          projectRoot: ctx.location?.project?.canonical
+          projectDir: options.projectDir ?? location?.directory,
+          projectRoot: location?.project?.canonical
         });
       } catch (error) {
         logger.debug("User config unreadable; server limits win", {
@@ -859,7 +865,8 @@ var plugin = {
               updated++;
             if (patch.sampling) {
               const record = {};
-              const body = model.body ?? {};
+              const named = model;
+              const body = named.body ?? {};
               for (const [samplingKey, value] of Object.entries(patch.sampling)) {
                 if (typeof value === "number" && body[samplingKey] === value)
                   record[samplingKey] = value;
@@ -867,8 +874,10 @@ var plugin = {
               if (Object.keys(record).length > 0)
                 writtenBody.set(key, record);
             }
-            if (patch.limit)
-              appliedContext.set(key, model.limit?.context ?? patch.limit.context);
+            if (patch.limit) {
+              const named = model;
+              appliedContext.set(key, named.limit?.context ?? patch.limit.context);
+            }
           });
         }
         logger.debug("Applied Osaurus models", { provider: providerID, models: perProvider.size, updated });

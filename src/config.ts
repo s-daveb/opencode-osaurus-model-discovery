@@ -4,6 +4,14 @@ import type { OsaurusDiscoveryOptions } from "./types.js"
 export const DEFAULT_AUTO_DETECT_PORTS = [1337]
 
 /**
+ * Hostnames that mark a provider as Osaurus without relying on a port hint.
+ *
+ * The hosted agent endpoint sits on `agent.osaurus.ai`; a subdomain of it (e.g.
+ * `eu.agent.osaurus.ai`) is detected too.
+ */
+export const OSAURUS_HOSTS = ["agent.osaurus.ai"]
+
+/**
  * Minimal structural view of a provider.
  *
  * Accepts both a resolved `Provider.Info` (what the runtime hands plugins) and
@@ -40,6 +48,9 @@ export function parseOptions(raw: Record<string, unknown> | undefined): OsaurusD
 
 function hostMatches(hostname: string, baseURL: string, ports: number[]): boolean {
   if (hostname.endsWith(".local")) return true
+  for (const host of OSAURUS_HOSTS) {
+    if (hostname === host || hostname.endsWith(`.${host}`)) return true
+  }
   try {
     const url = new URL(baseURL)
     if (url.port && ports.includes(Number(url.port))) return true
@@ -67,7 +78,8 @@ export function baseUrlOf(provider: ProviderLike | undefined): string | undefine
  *   1. `settings.osaurus === false` -> never
  *   2. `settings.osaurus === true`  -> always
  *   3. plugin `providers.include` / `providers.exclude`
- *   4. auto-detect by baseURL (port in `autoDetectPorts`, or `*.local` host)
+ *   4. auto-detect by baseURL (port in `autoDetectPorts`, or an `*.local` or
+ *      `agent.osaurus.ai` host)
  */
 export function isOsaurusProvider(
   name: string,

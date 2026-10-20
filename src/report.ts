@@ -80,8 +80,8 @@ export function renderDiscovery(state: ReportState): string {
   if (state.scanned.length === 0) {
     lines.push("No Osaurus-backed providers were found, so nothing was scanned.")
     lines.push("")
-    lines.push("A provider qualifies when its baseURL host ends in .local, its port is in")
-    lines.push("autoDetectPorts (default [1337]), or settings.osaurus is true.")
+    lines.push("A provider qualifies when its baseURL host ends in .local or .agent.osaurus.ai, its")
+    lines.push("port is in autoDetectPorts (default [1337]), or settings.osaurus is true.")
     return lines.join("\n")
   }
 

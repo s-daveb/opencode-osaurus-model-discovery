@@ -21,7 +21,7 @@ export {
   DEFAULT_MODELS_ENDPOINT,
 } from "./osaurus.js"
 export { getProviderApiKey, getAuthFilePath } from "./auth.js"
-export { baseUrlOf, isOsaurusProvider, parseOptions, DEFAULT_AUTO_DETECT_PORTS } from "./config.js"
+export { baseUrlOf, isOsaurusProvider, parseOptions, DEFAULT_AUTO_DETECT_PORTS, OSAURUS_HOSTS } from "./config.js"
 export type { ProviderLike } from "./config.js"
 export { parseJsonc, stripJsonc } from "./jsonc.js"
 export { readUserLimits, configFiles, defaultConfigHome } from "./userconfig.js"

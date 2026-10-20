@@ -144,6 +144,8 @@ A provider is treated as Osaurus when **any** of these hold:
 
 - `providers.<id>.settings.osaurus === true`, or
 - its `baseURL` uses a `.local` hostname (e.g. `http://myhost.local:1337/v1`), or
+- its `baseURL` host is (or is a subdomain of) `agent.osaurus.ai`
+  (e.g. `https://0x1234….abcd.agent.osaurus.ai/v1`), or
 - its `baseURL` port is in `autoDetectPorts` (default `[1337]`).
 
 Force it off with `settings.osaurus === false`, or use the plugin-level
@@ -162,7 +164,7 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
 | `showEndpoint`      | `string`   | `/show`  | Path appended to `baseURL` for the show call. |
 | `modelsEndpoint`    | `string`   | `/models` | Path appended to `baseURL` to list models. |
-| `autoDetectPorts`   | `number[]` | `[1337]` | Ports that mark a provider as Osaurus. |
+| `autoDetectPorts`   | `number[]` | `[1337]` | Ports that mark a provider as Osaurus. (Host-name detection is built in: `.local` and `*.agent.osaurus.ai`.) |
 
 > **`preserveContext`** — opencode gives every model a default `limit.context`
 > of 200 000, which is a guess. By default the plugin replaces it with the value
