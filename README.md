@@ -69,7 +69,7 @@ run) and loads the committed, self-contained bundles:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.0",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.1",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -79,10 +79,10 @@ run) and loads the committed, self-contained bundles:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.0" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.1" -g
 ```
 
-`#v1.8.0` is a Git tag; pin a specific release by changing it. New releases get
+`#v1.8.1` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
 
 ### The plugin has two halves, and both must load
@@ -352,16 +352,17 @@ This takes both plugin halves, and the split is forced by the API:
 - A **TUI** plugin *can* post a shell row, via the full client's
   `session.shell()`.
 
-So the server half runs the command and publishes the rendered report to plugin
-storage; the TUI half watches that channel and posts the report as a shell row
-into the session the command was invoked from. The row's displayed command is a
-tidy `echo <base64> | base64 -d`, which keeps the table's newlines and quotes off
-the command line.
+So the server half runs the command and emits the rendered report over the
+**plugin RPC** (`ctx.rpc.register`, then `registration.events.emit("report", …)`);
+the TUI half subscribes with `context.client.rpc(…).events.on("report", …)` and
+posts the report as a shell row into the session the command was invoked from.
+The row's displayed command is a tidy `echo <base64> | base64 -d`, which keeps
+the table's newlines and quotes off the command line.
 
-The channel is a single durable storage key, `osaurus-model-discovery.report.all`,
-holding a per-session map with a monotonic sequence number. The sequence is what
-stops a replayed storage update from posting a duplicate row. See
-[`src/channel.ts`](./src/channel.ts) for the contract.
+The event carries the target session and a monotonic per-session sequence, so two
+TUI instances on the same session cannot both write a duplicate row. RPC event
+subscriptions are live-only: a TUI that opens later misses past reports, and a
+report emitted while no TUI has the session open is dropped there.
 
 Two details worth knowing:
 
@@ -399,6 +400,13 @@ in this order:
 3. **No setup error.** Filter for `plugin operation failed` naming
    `osaurus-model-discovery.tui`. A storage-key error surfaces there, which is
    how an invalid key reports itself.
+
+> **Earlier v1.8.0 installs.** `v1.8.0` bridged the two halves with plugin
+> storage and produced no visible output: the server's `ctx.storage` and the
+> TUI's `storage.store` look like one store but are not — the server writes a
+> database `kv` table, the TUI writes JSON files under `<data>/tui/`. `v1.8.1`
+> replaced the channel with the plugin RPC. If you pin `#v1.8.0`, the commands
+> run but print nothing; upgrade instead.
 
 ## How it works
 

@@ -2,14 +2,35 @@
 import { define } from "@opencode/plugin/tui/plugin";
 
 // src/channel.ts
-var REPORT_KEY_PREFIX = "osaurus-model-discovery.report";
-var REPORT_KEY = `${REPORT_KEY_PREFIX}.all`;
 function isReportChannelEntry(value) {
   if (!value || typeof value !== "object")
     return false;
   const entry = value;
   return typeof entry.sessionID === "string" && typeof entry.seq === "number" && typeof entry.text === "string" && typeof entry.title === "string" && typeof entry.at === "string";
 }
+
+// src/rpc.ts
+import { Rpc } from "@opencode/plugin/rpc";
+var OsaurusReport = Rpc.define({
+  id: "osaurus-model-discovery",
+  methods: {},
+  events: {
+    report: {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          seq: { type: "number" },
+          text: { type: "string" },
+          title: { type: "string" },
+          at: { type: "string" }
+        },
+        required: ["sessionID", "seq", "text", "title", "at"],
+        additionalProperties: false
+      }
+    }
+  }
+});
 
 // src/tui.ts
 function shellCommandFor(entry) {
@@ -19,9 +40,6 @@ function shellCommandFor(entry) {
 var tui_default = define({
   id: "osaurus-model-discovery.tui",
   setup(context) {
-    const [reports] = context.storage.store(REPORT_KEY, {
-      initial: {}
-    });
     const rendered = new Map;
     const publish = async (entry) => {
       const seen = rendered.get(entry.sessionID) ?? 0;
@@ -36,14 +54,14 @@ var tui_default = define({
         command: shellCommandFor(entry)
       });
     };
-    context.keymap.layer(() => {
-      for (const value of Object.values(reports)) {
-        if (!isReportChannelEntry(value))
-          continue;
-        publish(value);
-      }
-      return { mode: "global", commands: [] };
+    const reports = context.client.rpc(OsaurusReport);
+    const unsubscribe = reports.events.on("report", (event) => {
+      const payload = event.data;
+      if (!isReportChannelEntry(payload))
+        return;
+      publish(payload);
     });
+    return () => unsubscribe();
   }
 });
 export {

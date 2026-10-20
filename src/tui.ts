@@ -1,5 +1,6 @@
 import { define } from "@opencode/plugin/tui/plugin"
-import { isReportChannelEntry, REPORT_KEY, type ReportChannelEntry } from "./channel.js"
+import { isReportChannelEntry, type ReportChannelEntry } from "./channel.js"
+import { OsaurusReport } from "./rpc.js"
 
 /**
  * CLI (TUI) plugin for osaurus-model-discovery — the rendering half.
@@ -11,9 +12,9 @@ import { isReportChannelEntry, REPORT_KEY, type ReportChannelEntry } from "./cha
  * the full client whose `session.shell()` posts a real shell row that
  * interleaves in transcript order.
  *
- * So this plugin watches the report channel in plugin storage and, when the
- * server publishes a report for the currently open session, posts it as a shell
- * row. See ../src/channel.ts for the handoff contract.
+ * So this plugin subscribes to the server's `report` event over the plugin RPC
+ * and posts each report as a shell row into the session the command was invoked
+ * from. See ./rpc.ts for the wire shape and ./channel.ts for the payload.
  */
 
 /** Shell rows echo the command; keep it a stable, readable one-liner. */
@@ -29,13 +30,6 @@ export default define({
   id: "osaurus-model-discovery.tui",
 
   setup(context) {
-    // Durable, live-synced storage shared with the server plugin. The store is a
-    // Solid store, so reading an entry inside a reactive computation re-runs that
-    // computation when the server writes a newer report.
-    const [reports] = context.storage.store<Record<string, ReportChannelEntry>>(REPORT_KEY, {
-      initial: {},
-    })
-
     /** Highest sequence already rendered, per session, so replays do not duplicate rows. */
     const rendered = new Map<string, number>()
 
@@ -43,9 +37,10 @@ export default define({
       const seen = rendered.get(entry.sessionID) ?? 0
       if (entry.seq <= seen) return
 
-      // The user may be in a different session than the report's. Only render
-      // into the session the report was produced for; a command runs against the
-      // session it was invoked from, so this normally matches.
+      // Render into the session the report was produced for. A command runs
+      // against the session it was invoked from, so this normally matches the
+      // open one; if the user has since switched sessions, the row would appear
+      // in the wrong transcript, so it is dropped instead.
       const route = context.ui.router.current()
       if (route.type !== "session" || route.sessionID !== entry.sessionID) return
 
@@ -56,18 +51,13 @@ export default define({
       })
     }
 
-    // A keymap layer factory runs reactively, so reading the store here
-    // subscribes this computation to server writes. The layer itself carries no
-    // commands: it exists only to hold the reactive watch alive for the plugin's
-    // lifetime, which is what makes the shell row appear without the user having
-    // to invoke a second command.
-    context.keymap.layer(() => {
-      for (const value of Object.values(reports)) {
-        if (!isReportChannelEntry(value)) continue
-        void publish(value)
-      }
-
-      return { mode: "global", commands: [] }
+    const reports = context.client.rpc(OsaurusReport)
+    const unsubscribe = reports.events.on("report", (event) => {
+      const payload = (event as { data?: unknown }).data
+      if (!isReportChannelEntry(payload)) return
+      void publish(payload)
     })
+
+    return () => unsubscribe()
   },
 })

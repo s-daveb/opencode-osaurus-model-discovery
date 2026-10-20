@@ -1,6 +1,7 @@
 import type { Model, Plugin } from "@opencode/plugin"
-import { REPORT_KEY, type ReportChannelEntry, type ReportChannelMap } from "./channel.js"
 import { isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
+import { type ReportChannelEntry } from "./channel.js"
+import { OsaurusReport } from "./rpc.js"
 import { discoverProviders, type ProviderScanSummary } from "./enhance.js"
 import { createLogger } from "./logger.js"
 import { applyPatch, mergeOptionsOf, patchesFor, type ModelPatch } from "./merge.js"
@@ -244,41 +245,31 @@ const plugin: Plugin.Plugin = {
     // The rendered text does not go into the transcript directly. A server
     // plugin's `ctx.session` excludes `shell` and `ctx.shell` is hook-only, so
     // the only output primitive here is a `synthetic` notice, which the chat
-    // draws as a detached grey block. Instead the report is published to plugin
-    // storage and the TUI plugin renders it as a shell row, which interleaves in
-    // transcript order. See ./channel.ts.
+    // draws as a detached grey block. Instead the report is emitted over the
+    // plugin RPC and the TUI plugin renders it as a shell row, which interleaves
+    // in transcript order. See ./rpc.ts and ./channel.ts.
     //
-    // A report has to arrive in transcript order relative to other rows, so the
-    // TUI is given a monotonic sequence per session: it renders only entries
-    // newer than the last it saw, which keeps replayed storage updates from
-    // posting duplicates.
+    // The sequence handed to the TUI is monotonic per session. Events are
+    // live-only and normally arrive once, but two TUI instances can sit on the
+    // same session and both receive one; the TUI renders only entries newer than
+    // the last it showed, so a second instance cannot duplicate the row.
     const reportSeq = new Map<string, number>()
+    const registration = await ctx.rpc.register(OsaurusReport, {})
 
     const post = async (sessionID: string, text: string, title: string): Promise<void> => {
       const seq = (reportSeq.get(sessionID) ?? 0) + 1
       reportSeq.set(sessionID, seq)
-      const entry: ReportChannelEntry = {
+      await registration.events.emit("report", {
         sessionID,
         seq,
         // A shell row prints raw terminal output, not markdown, so the fence
         // markers that keep the table monospaced in a renderer would show up as
         // literal backticks. The terminal is already monospaced, so the column
-        // alignment survives without them. See ./plugin.ts notice().
+        // alignment survives without them. See notice() below.
         text: notice(text),
         title,
         at: new Date().toISOString(),
-      }
-      // Read-modify-write: the map holds every session's latest report, so a
-      // second session's report must not drop the first. Storage here is a
-      // plain key/value store with no atomic update, and the server plugin is
-      // the only writer, so a read followed by a set is sufficient.
-      const current = await ctx.storage.get(REPORT_KEY)
-      const map =
-        current && typeof current === "object" && !Array.isArray(current)
-          ? (current as unknown as ReportChannelMap)
-          : {}
-      map[sessionID] = entry
-      await ctx.storage.set(REPORT_KEY, map as unknown as Parameters<typeof ctx.storage.set>[1])
+      })
     }
 
     await ctx.command.transform((editor) => {

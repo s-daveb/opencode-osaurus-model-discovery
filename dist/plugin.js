@@ -1,7 +1,3 @@
-// src/channel.ts
-var REPORT_KEY_PREFIX = "osaurus-model-discovery.report";
-var REPORT_KEY = `${REPORT_KEY_PREFIX}.all`;
-
 // src/config.ts
 var DEFAULT_AUTO_DETECT_PORTS = [1337];
 function parseOptions(raw) {
@@ -56,6 +52,29 @@ function isOsaurusProvider(name, provider, opts) {
     return false;
   }
 }
+
+// src/rpc.ts
+import { Rpc } from "@opencode/plugin/rpc";
+var OsaurusReport = Rpc.define({
+  id: "osaurus-model-discovery",
+  methods: {},
+  events: {
+    report: {
+      schema: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          seq: { type: "number" },
+          text: { type: "string" },
+          title: { type: "string" },
+          at: { type: "string" }
+        },
+        required: ["sessionID", "seq", "text", "title", "at"],
+        additionalProperties: false
+      }
+    }
+  }
+});
 
 // src/auth.ts
 import { promises as fs } from "node:fs";
@@ -871,20 +890,17 @@ var plugin = {
       })();
     });
     const reportSeq = new Map;
+    const registration = await ctx.rpc.register(OsaurusReport, {});
     const post = async (sessionID, text, title) => {
       const seq = (reportSeq.get(sessionID) ?? 0) + 1;
       reportSeq.set(sessionID, seq);
-      const entry = {
+      await registration.events.emit("report", {
         sessionID,
         seq,
         text: notice(text),
         title,
         at: new Date().toISOString()
-      };
-      const current = await ctx.storage.get(REPORT_KEY);
-      const map = current && typeof current === "object" && !Array.isArray(current) ? current : {};
-      map[sessionID] = entry;
-      await ctx.storage.set(REPORT_KEY, map);
+      });
     };
     await ctx.command.transform((editor) => {
       editor.add({

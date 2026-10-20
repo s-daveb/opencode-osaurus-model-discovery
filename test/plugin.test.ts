@@ -6,7 +6,6 @@ import path from "node:path"
 import type { AddressInfo } from "node:net"
 import { DatabaseSync } from "node:sqlite"
 import { OsaurusModelDiscoveryPlugin as plugin } from "../src/plugin.js"
-import { REPORT_KEY } from "../src/channel.js"
 import { applyPatch } from "../src/merge.js"
 import { fetchModelIds, scanModels } from "../src/osaurus.js"
 
@@ -117,8 +116,8 @@ function harness(options: {
   const transforms: Array<(editor: unknown) => void> = []
   const commandTransforms: Array<(editor: unknown) => void> = []
   const commands = new Map<string, any>()
-  /** Shared plugin storage, standing in for the store the TUI reads. */
-  const storage = new Map<string, unknown>()
+  /** Reports emitted over the RPC, in order: what the TUI would receive. */
+  const emitted: Array<{ event: string; data: unknown }> = []
   let reloads = 0
   let writes = 0
 
@@ -213,23 +212,20 @@ function harness(options: {
         throw new Error("commands must not use session.prompt; that starts a model turn")
       },
       // Commands must not post a synthetic notice either: the report is handed
-      // to the TUI through plugin storage so it can be rendered as a shell row
-      // that interleaves in transcript order. Reaching this is a regression.
+      // to the TUI over the plugin RPC so it can be rendered as a shell row that
+      // interleaves in transcript order. Reaching this is a regression.
       synthetic: async () => {
         throw new Error("commands must not use session.synthetic; reports go through the TUI channel")
       },
     },
-    storage: {
-      // Shared plugin storage: the server writes, the TUI reads. Keyed exactly
-      // as the real store is, so a key mismatch shows up as a failing test.
-      get: async (key: string) => storage.get(key),
-      set: async (key: string, value: unknown) => {
-        storage.set(key, value)
-      },
-      remove: async (key: string) => {
-        storage.delete(key)
-      },
-      scan: async () => ({ entries: [] }),
+    rpc: {
+      register: async () => ({
+        events: {
+          emit: async (event: string, data: unknown) => {
+            emitted.push({ event, data })
+          },
+        },
+      }),
     },
   }
 
@@ -242,25 +238,26 @@ function harness(options: {
     ctx,
     state,
     commands,
-    storage,
+    emitted,
     get reloads() {
       return reloads
     },
     models(providerID: string) {
       return state.get(providerID) ?? new Map<string, any>()
     },
-    /** The report the command published for a session, as the TUI would read it. */
+    /** The report the command emitted for a session, as the TUI would receive it. */
     published(sessionID = "ses_test") {
-      const map = storage.get(REPORT_KEY) as
-        | Record<string, { sessionID: string; title: string; text: string; seq: number }>
-        | undefined
-      return map?.[sessionID]
+      const last = [...emitted].reverse().find((item) => {
+        const data = item.data as { sessionID?: string } | undefined
+        return data?.sessionID === sessionID
+      })
+      return last?.data as { sessionID: string; title: string; text: string; seq: number } | undefined
     },
-    /** Run a registered command and return the report it published. */
+    /** Run a registered command and return the report it emitted. */
     async runCommand(name: string): Promise<string> {
       const definition = commands.get(name)
       if (!definition) throw new Error(`command not registered: ${name}`)
-      storage.clear()
+      emitted.length = 0
       await definition.execute({ sessionID: "ses_test", delivery: "steer" } as never)
       return this.published()?.text ?? ""
     },
@@ -561,7 +558,7 @@ describe("report commands", () => {
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()
 
-    // runCommand clears storage each call, so read what it returns.
+    // runCommand clears the captured emissions each call, so read what it returns.
     const discovery = await h.runCommand("osaurus-model-discovery")
     const info = await h.runCommand("osaurus-model-info")
 
@@ -572,10 +569,10 @@ describe("report commands", () => {
   })
 
   test("the report is published for the TUI to render as a shell row", async () => {
-    // The server cannot post a shell row (its session API excludes `shell`) and a
-    // synthetic notice is drawn as a detached grey block. So the report is handed
-    // to the TUI through plugin storage, keyed by session and carrying a monotonic
-    // sequence so a replayed update cannot post a duplicate row.
+    // The server cannot post a shell row (its session API excludes `shell`) and
+    // a synthetic notice is drawn as a detached grey block. So the report is
+    // emitted over the RPC, carrying the target session and a monotonic
+    // sequence the TUI uses to avoid duplicate rows.
     const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
     await h.run()
 
