@@ -318,6 +318,14 @@ const plugin: Plugin.Plugin = {
       })
     }
 
+    // ACP clients such as Xcode prepend their own context, so the slash command
+    // lands at the end of the prompt and OpenCode would send it to the model as
+    // text. Move a trailing command to the front so it dispatches.
+    await ctx.session.hook("prompt", (input) => {
+      const command = trailingCommand(input.prompt.text, COMMANDS)
+      if (command) input.prompt.text = `/${command}`
+    })
+
     await ctx.command.transform((editor) => {
       editor.add({
         name: "osaurus-model-discovery",
@@ -344,6 +352,21 @@ const plugin: Plugin.Plugin = {
       })
     })
   },
+}
+
+const COMMANDS = ["osaurus-model-discovery", "osaurus-model-info"] as const
+
+/**
+ * The name of a command this plugin owns when `text` ends with `/<name>` and
+ * does not already start with a slash. Returns `undefined` otherwise.
+ */
+export function trailingCommand(text: string, commands: readonly string[]): string | undefined {
+  const trimmed = text.trimEnd()
+  if (trimmed.startsWith("/")) return undefined
+  for (const name of commands) {
+    if (new RegExp(`(^|\\s)/${name}$`).test(trimmed)) return name
+  }
+  return undefined
 }
 
 function isProviderLike(value: unknown): value is ProviderLike {

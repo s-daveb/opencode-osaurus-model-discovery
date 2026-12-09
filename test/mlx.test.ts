@@ -34,14 +34,14 @@ const EFFORT_TEMPLATE = [
 describe("variantsOfTemplate", () => {
   test("an enable_thinking switch yields thinking and no-thinking variants", () => {
     expect(variantsOfTemplate(THINKING_TEMPLATE)).toEqual([
-      { id: "thinking", body: { chat_template_kwargs: { enable_thinking: true } } },
-      { id: "no-thinking", body: { chat_template_kwargs: { enable_thinking: false } } },
+      { id: "reasoning-default", body: { chat_template_kwargs: { enable_thinking: true } } },
+      { id: "reasoning-off", body: { chat_template_kwargs: { enable_thinking: false } } },
     ])
   })
 
   test("reasoning_effort levels named in the template yield one variant each", () => {
     const ids = variantsOfTemplate(EFFORT_TEMPLATE).map((variant) => variant.id)
-    expect(ids).toEqual(["thinking", "no-thinking", "reasoning-low", "reasoning-high"])
+    expect(ids).toEqual(["reasoning-default", "reasoning-off", "reasoning-low", "reasoning-high"])
   })
 
   test("reasoning_effort levels are only read from lines naming reasoning_effort", () => {
@@ -66,7 +66,7 @@ describe("scanMlxModels", () => {
     await writeModel("OsaurusAI", "Raptor-0.7-4B-JANG_6M", THINKING_TEMPLATE)
     const found = await scanMlxModels([root])
     expect([...found.keys()]).toEqual(["raptor-0.7-4b-jang_6m"])
-    expect(found.get("raptor-0.7-4b-jang_6m")?.map((variant) => variant.id)).toEqual(["thinking", "no-thinking"])
+    expect(found.get("raptor-0.7-4b-jang_6m")?.map((variant) => variant.id)).toEqual(["reasoning-default", "reasoning-off"])
   })
 
   test("skips folders without a config.json", async () => {
@@ -118,35 +118,35 @@ describe("variants in the merge", () => {
     const model: Record<string, any> = { id: info.id }
     const patch = patchFor(info, { localVariants: new Map([[info.id, variants]]) })
     const changed = applyPatch(model, patch)
-    expect(changed).toEqual(["variant=thinking", "variant=no-thinking"])
+    expect(changed).toEqual(["variant=reasoning-default", "variant=reasoning-off"])
     expect(model.variants).toEqual(variants)
-    expect(variantIdsWritten(model, patch)).toEqual(["thinking", "no-thinking"])
+    expect(variantIdsWritten(model, patch)).toEqual(["reasoning-default", "reasoning-off"])
   })
 
   test("a user-declared variant with the same id is never replaced", () => {
     const userBody = { chat_template_kwargs: { enable_thinking: false, custom: "user" } }
-    const model: Record<string, any> = { variants: [{ id: "no-thinking", body: userBody }] }
+    const model: Record<string, any> = { variants: [{ id: "reasoning-off", body: userBody }] }
     const patch = patchFor(info, { localVariants: new Map([[info.id, variants]]) })
     applyPatch(model, patch, undefined, undefined, [])
-    expect(model.variants.find((variant: { id: string }) => variant.id === "no-thinking").body).toEqual(userBody)
-    expect(variantIdsWritten(model, patch)).toEqual(["thinking"])
+    expect(model.variants.find((variant: { id: string }) => variant.id === "reasoning-off").body).toEqual(userBody)
+    expect(variantIdsWritten(model, patch)).toEqual(["reasoning-default"])
   })
 
   test("a discovery-written variant is refreshed on replay", () => {
     const stale = { chat_template_kwargs: { enable_thinking: true, old: true } }
-    const model: Record<string, any> = { variants: [{ id: "thinking", body: stale }] }
+    const model: Record<string, any> = { variants: [{ id: "reasoning-default", body: stale }] }
     const patch = patchFor(info, { localVariants: new Map([[info.id, variants]]) })
-    applyPatch(model, patch, undefined, undefined, ["thinking"])
+    applyPatch(model, patch, undefined, undefined, ["reasoning-default"])
     expect(model.variants[0].body).toEqual({ chat_template_kwargs: { enable_thinking: true } })
   })
 
   test("a user variant with a different body is not reported as discovery's", () => {
     const model: Record<string, any> = {
-      variants: [{ id: "thinking", body: { chat_template_kwargs: { enable_thinking: true, extra: 1 } } }],
+      variants: [{ id: "reasoning-default", body: { chat_template_kwargs: { enable_thinking: true, extra: 1 } } }],
     }
     const patch = patchFor(info, { localVariants: new Map([[info.id, variants]]) })
     applyPatch(model, patch, undefined, undefined, [])
-    expect(variantIdsWritten(model, patch)).toEqual(["no-thinking"])
+    expect(variantIdsWritten(model, patch)).toEqual(["reasoning-off"])
   })
 
   test("patchFor adds nothing when autoDetectVariants found no folder", () => {

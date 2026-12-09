@@ -143,8 +143,14 @@ export function applyPatch(
   }
 
   if (patch.variants && patch.variants.length > 0) {
-    const next = Array.isArray(model.variants) ? [...model.variants] : []
+    let next = Array.isArray(model.variants) ? [...model.variants] : []
     let touched = false
+    // Earlier releases named the thinking switch `thinking` / `no-thinking`.
+    // Those entries were written by discovery, so they are replaced rather
+    // than left behind as if the user had declared them.
+    const before = next.length
+    next = next.filter((existing) => !(LEGACY_THINKING_IDS.includes(existing?.id as string) && isThinkingSwitch(existing)))
+    if (next.length !== before) touched = true
     for (const variant of patch.variants) {
       const index = next.findIndex((existing) => existing?.id === variant.id)
       if (index === -1) {
@@ -195,6 +201,13 @@ export function applyPatch(
   }
 
   return changed
+}
+
+const LEGACY_THINKING_IDS = ["thinking", "no-thinking"]
+
+function isThinkingSwitch(variant: { body?: unknown } | undefined): boolean {
+  const kwargs = (variant?.body as { chat_template_kwargs?: Record<string, unknown> } | undefined)?.chat_template_kwargs
+  return !!kwargs && typeof kwargs.enable_thinking === "boolean"
 }
 
 /**

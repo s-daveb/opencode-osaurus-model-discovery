@@ -160,7 +160,7 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `capabilities`      | `boolean`  | `false`  | Also derive `tools` / image-input capability flags from `/show`. |
 | `sampling`          | `boolean`  | `true`   | Push discovered `temperature` / `top_p` / `top_k` into each model's request `body`. |
 | `preserveContext`   | `boolean`  | `false`  | Write no `limit.context` at all, leaving opencode's value in place. |
-| `autoDetectVariants` | `boolean` | `true`   | Add variants (`thinking`/`no-thinking`, `reasoning-<level>`) from local MLX chat templates. See [Variants from local MLX models](#variants-from-local-mlx-models). |
+| `autoDetectVariants` | `boolean` | `true`   | Add variants (`reasoning-default`/`reasoning-off`, `reasoning-<level>`) from local MLX chat templates. See [Variants from local MLX models](#variants-from-local-mlx-models). |
 | `mlxModelsDir`      | `string \| string[]` | `~/.MLXModels`, then `~/MLXModels` | MLX model folder(s) read for chat templates. Set one path, or a list to read several. |
 | `providers.include` | `string[]` | —        | Only scan these provider ids. |
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
@@ -190,7 +190,7 @@ from opencode's variant menu:
 
 | Template reads | Variants added | Request body |
 |---|---|---|
-| `enable_thinking` | `thinking`, `no-thinking` | `chat_template_kwargs.enable_thinking` `true` / `false` |
+| `enable_thinking` | `reasoning-default`, `reasoning-off` | `chat_template_kwargs.enable_thinking` `true` / `false` |
 | `reasoning_effort` levels named in the template | `reasoning-low`, `reasoning-high`, … | `chat_template_kwargs.reasoning_effort` |
 
 A model folder is matched to the served model by its lowercased folder name, so

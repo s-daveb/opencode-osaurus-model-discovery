@@ -31,7 +31,7 @@ export function defaultMlxModelsDirs(home: string = os.homedir()): string[] {
 /**
  * Variants a chat template exposes, in a fixed order.
  *
- * `enable_thinking` gives a `thinking` and a `no-thinking` variant. Each
+ * `enable_thinking` gives a `reasoning-default` and a `reasoning-off` variant. Each
  * `reasoning_effort` level the template quotes gives a `reasoning-<level>`
  * variant. Only the lines naming `reasoning_effort` are searched for levels, so
  * unrelated quoted words elsewhere in a template are ignored.
@@ -40,8 +40,8 @@ export function variantsOfTemplate(template: string): VariantSpec[] {
   const variants: VariantSpec[] = []
 
   if (/\benable_thinking\b/.test(template)) {
-    variants.push({ id: "thinking", body: { chat_template_kwargs: { enable_thinking: true } } })
-    variants.push({ id: "no-thinking", body: { chat_template_kwargs: { enable_thinking: false } } })
+    variants.push({ id: "reasoning-default", body: { chat_template_kwargs: { enable_thinking: true } } })
+    variants.push({ id: "reasoning-off", body: { chat_template_kwargs: { enable_thinking: false } } })
   }
 
   const effortLines = template.split("\n").filter((line) => line.includes("reasoning_effort")).join("\n")

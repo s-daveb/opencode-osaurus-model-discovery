@@ -210,6 +210,7 @@ function harness(options: {
       },
     },
     session: {
+      hook: async () => ({ dispose: async () => {} }),
       // Deliberately fatal: these commands must never request a model turn.
       prompt: async () => {
         throw new Error("commands must not use session.prompt; that starts a model turn")
@@ -1064,7 +1065,7 @@ describe("local MLX variants", () => {
     await h.run()
 
     const model = h.models("host1").get(RAPTOR)
-    expect(model.variants.map((variant: { id: string }) => variant.id)).toEqual(["thinking", "no-thinking"])
+    expect(model.variants.map((variant: { id: string }) => variant.id)).toEqual(["reasoning-default", "reasoning-off"])
     expect(model.variants[1].body).toEqual({ chat_template_kwargs: { enable_thinking: false } })
   })
 
@@ -1085,14 +1086,14 @@ describe("local MLX variants", () => {
     const h = harness({
       inventory: [osaurusProvider("host1", host.baseURL)],
       models: new Map([
-        [RAPTOR, { ...defaultModel("host1", RAPTOR), variants: [{ id: "thinking", body: userBody }] }],
+        [RAPTOR, { ...defaultModel("host1", RAPTOR), variants: [{ id: "reasoning-default", body: userBody }] }],
       ]),
     })
     await h.run()
 
     const variants = h.models("host1").get(RAPTOR).variants as Array<{ id: string; body: unknown }>
-    expect(variants.find((variant) => variant.id === "thinking")?.body).toEqual(userBody)
-    expect(variants.find((variant) => variant.id === "no-thinking")?.body).toEqual({
+    expect(variants.find((variant) => variant.id === "reasoning-default")?.body).toEqual(userBody)
+    expect(variants.find((variant) => variant.id === "reasoning-off")?.body).toEqual({
       chat_template_kwargs: { enable_thinking: false },
     })
   })
