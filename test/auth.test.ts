@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { getAuthFilePath, getCredentialDbPath, getProviderApiKey } from "../src/auth.js"
+import { getCredentialDbPath, getProviderApiKey } from "../src/auth.js"
 
 /**
  * Credential lookup, tested against a real opencode-shaped auth directory.
@@ -21,7 +21,7 @@ beforeEach(async () => {
   home = await mkdtemp(path.join(os.tmpdir(), "osaurus-auth-"))
   process.env.XDG_DATA_HOME = home
   delete process.env.OPENCODE_AUTH_CONTENT
-  await mkdir(path.dirname(getAuthFilePath()), { recursive: true })
+  await mkdir(path.dirname(getCredentialDbPath()), { recursive: true })
 })
 
 afterEach(async () => {
@@ -82,30 +82,21 @@ describe("provider api keys", () => {
     await expect(getProviderApiKey("nope")).resolves.toBeUndefined()
   })
 
-  test("falls back to auth.json, then to auth.json.old", async () => {
-    // Only the v1 file present.
-    await writeFile(getAuthFilePath(), JSON.stringify({ bryyo: { type: "api", key: "from-auth-json" } }))
-    await expect(getProviderApiKey("bryyo")).resolves.toBe("from-auth-json")
+  test("ignores the v1 auth.json and auth.json.old files", async () => {
+    // Those files belong to the pre-v2 configuration and are no longer read.
+    const dir = path.dirname(getCredentialDbPath())
+    await writeFile(path.join(dir, "auth.json"), JSON.stringify({ bryyo: { type: "api", key: "from-auth-json" } }))
+    await writeFile(
+      path.join(dir, "auth.json.old"),
+      JSON.stringify({ provider: { bryyo: { type: "api", key: "from-auth-json-old" } } }),
+    )
+    await expect(getProviderApiKey("bryyo")).resolves.toBeUndefined()
 
-    // The SQLite store wins when both exist.
     await seedSqlite([{ integration_id: "bryyo", key: "from-sqlite" }])
     await expect(getProviderApiKey("bryyo")).resolves.toBe("from-sqlite")
   })
 
-  test("reads the auth.json.old left behind by the v2 migration", async () => {
-    await writeFile(
-      path.join(path.dirname(getAuthFilePath()), "auth.json.old"),
-      JSON.stringify({ bryyo: { type: "api", key: "from-auth-json-old" } }),
-    )
-    await expect(getProviderApiKey("bryyo")).resolves.toBe("from-auth-json-old")
-  })
-
-  test("reads the v1 nested `provider` layout", async () => {
-    await writeFile(getAuthFilePath(), JSON.stringify({ provider: { bryyo: { type: "api", key: "nested" } } }))
-    await expect(getProviderApiKey("bryyo")).resolves.toBe("nested")
-  })
-
-  test("OPENCODE_AUTH_CONTENT takes priority over the files", async () => {
+  test("OPENCODE_AUTH_CONTENT takes priority over the store", async () => {
     await seedSqlite([{ integration_id: "bryyo", key: "from-sqlite" }])
     process.env.OPENCODE_AUTH_CONTENT = JSON.stringify({ bryyo: { type: "key", key: "from-env" } })
     await expect(getProviderApiKey("bryyo")).resolves.toBe("from-env")
@@ -123,15 +114,15 @@ describe("provider api keys", () => {
   test("survives a malformed store at every layer", async () => {
     // None of these may throw: a broken store must degrade to "no key", which
     // the caller reports as a 401, not crash the plugin during setup.
-    await writeFile(getAuthFilePath(), "{ this is not json")
+    await writeFile(path.join(path.dirname(getCredentialDbPath()), "opencode.db"), "not a database")
     await expect(getProviderApiKey("bryyo")).resolves.toBeUndefined()
 
+    await rm(getCredentialDbPath(), { force: true })
     await seedSqlite([{ integration_id: "bryyo", key: "" }])
     await expect(getProviderApiKey("bryyo")).resolves.toBeUndefined()
 
     process.env.OPENCODE_AUTH_CONTENT = "}}}not json{{{"
-    await writeFile(getAuthFilePath(), JSON.stringify({ bryyo: { type: "api", key: "still-here" } }))
-    await expect(getProviderApiKey("bryyo")).resolves.toBe("still-here")
+    await expect(getProviderApiKey("bryyo")).resolves.toBeUndefined()
   })
 
   test("ignores a credential row whose value is not parseable", async () => {

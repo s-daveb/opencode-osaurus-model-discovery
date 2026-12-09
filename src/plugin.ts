@@ -4,7 +4,8 @@ import { type ReportChannelEntry } from "./channel.js"
 import { OsaurusReport } from "./rpc.js"
 import { discoverProviders, type ProviderScanSummary } from "./enhance.js"
 import { createLogger } from "./logger.js"
-import { applyPatch, mergeOptionsOf, patchesFor, type ModelPatch } from "./merge.js"
+import { applyPatch, mergeOptionsOf, patchesFor, variantIdsWritten, type ModelPatch } from "./merge.js"
+import { defaultMlxModelsDirs, scanMlxModels, type VariantSpec } from "./mlx.js"
 import { renderDiscovery, renderInfo, type EffectiveModel, type ReportState } from "./report.js"
 import type { OsaurusModelInfo } from "./types.js"
 import { readUserLimits, type UserLimits } from "./userconfig.js"
@@ -83,6 +84,26 @@ const plugin: Plugin.Plugin = {
     }
     let userLimits = await readLimits()
 
+    /**
+     * Variants from the chat templates of local MLX model folders, keyed by the
+     * lowercased model id. Read again on rescan so a newly downloaded model is
+     * picked up without a restart.
+     */
+    const readVariants = async (): Promise<Map<string, VariantSpec[]>> => {
+      if (!options.autoDetectVariants) return new Map()
+      try {
+        const found = await scanMlxModels(options.mlxModelsDir ? [options.mlxModelsDir] : defaultMlxModelsDirs())
+        logger.debug("MLX chat templates scanned", { models: found.size })
+        return found
+      } catch (error) {
+        logger.debug("MLX model folder unreadable; no variants added", {
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return new Map()
+      }
+    }
+    let localVariants = await readVariants()
+
     /** providerID -> modelID -> what discovery wants written. */
     const patches = new Map<string, Map<string, ModelPatch>>()
     const attempted = new Set<string>()
@@ -94,6 +115,8 @@ const plugin: Plugin.Plugin = {
     const appliedContext = new Map<string, number>()
     /** `<providerID>/<modelID>` -> sampling values discovery wrote, to refresh on replay. */
     const writtenBody = new Map<string, Record<string, number>>()
+    /** `<providerID>/<modelID>` -> variant ids discovery wrote, to refresh on replay. */
+    const writtenVariants = new Map<string, string[]>()
     /** One entry per provider attempted, successful or not, for the report. */
     const scanned: ProviderScanSummary[] = []
     let scannedAt: Date | undefined
@@ -113,7 +136,7 @@ const plugin: Plugin.Plugin = {
       })
 
       const summary = await discoverProviders(pending, options, logger)
-      const mergeOptions = { ...mergeOptionsOf(options), userLimits }
+      const mergeOptions = { ...mergeOptionsOf(options), userLimits, localVariants }
       scanned.push(...summary.scanned)
       scannedAt = new Date()
       for (const [providerID, infos] of summary.discovered) {
@@ -171,6 +194,7 @@ const plugin: Plugin.Plugin = {
       // Pick up a config edit (a hand-written limit, a changed body) without a
       // restart; the config files are the authority for user-set values.
       userLimits = await readLimits()
+      localVariants = await readVariants()
 
       const found = await scan(current.filter(isProviderLike))
       if (found > 0) {
@@ -205,8 +229,14 @@ const plugin: Plugin.Plugin = {
               patch,
               providerBody,
               writtenBody.get(key),
+              writtenVariants.get(key),
             )
             if (changed.length > 0) updated++
+
+            if (patch.variants) {
+              const ids = variantIdsWritten(model as unknown as Record<string, any>, patch)
+              if (ids.length > 0) writtenVariants.set(key, ids)
+            }
 
             // Remember what discovery put there so a replay can tell its own
             // value from one the user configured; equal values count either way.

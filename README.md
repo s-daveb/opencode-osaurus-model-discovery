@@ -69,7 +69,7 @@ run) and loads the committed, self-contained bundles:
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.2",
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.10.0",
       "options": { "timeoutMs": 1500 }
     }
   ]
@@ -79,10 +79,10 @@ run) and loads the committed, self-contained bundles:
 Or let the CLI add it for you:
 
 ```sh
-opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.8.2" -g
+opencode plugin add "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.10.0" -g
 ```
 
-`#v1.8.2` is a Git tag; pin a specific release by changing it. New releases get
+`#v1.10.0` is a Git tag; pin a specific release by changing it. New releases get
 new tags — existing tags are never moved.
 
 ### The plugin has two halves, and both must load
@@ -160,6 +160,8 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `capabilities`      | `boolean`  | `false`  | Also derive `tools` / image-input capability flags from `/show`. |
 | `sampling`          | `boolean`  | `true`   | Push discovered `temperature` / `top_p` / `top_k` into each model's request `body`. |
 | `preserveContext`   | `boolean`  | `false`  | Write no `limit.context` at all, leaving opencode's value in place. |
+| `autoDetectVariants` | `boolean` | `true`   | Add variants (`thinking`/`no-thinking`, `reasoning-<level>`) from local MLX chat templates. See [Variants from local MLX models](#variants-from-local-mlx-models). |
+| `mlxModelsDir`      | `string`   | `~/.MLXModels`, then `~/MLXModels` | MLX model folder read for chat templates. |
 | `providers.include` | `string[]` | —        | Only scan these provider ids. |
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
 | `showEndpoint`      | `string`   | `/show`  | Path appended to `baseURL` for the show call. |
@@ -178,6 +180,34 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 > A key you set yourself — `body.temperature`, `body.top_p`, or `body.top_k`,
 > on the model or at provider scope — is never replaced. Turn the whole feature
 > off with `"sampling": false`.
+
+### Variants from local MLX models
+
+MLX model folders (`~/.MLXModels/<namespace>/<model>/`) carry each model's
+`chat_template.jinja`. When the template reads a thinking switch, the plugin adds
+the matching variants to the served model, so you can pick thinking on or off
+from opencode's variant menu:
+
+| Template reads | Variants added | Request body |
+|---|---|---|
+| `enable_thinking` | `thinking`, `no-thinking` | `chat_template_kwargs.enable_thinking` `true` / `false` |
+| `reasoning_effort` levels named in the template | `reasoning-low`, `reasoning-high`, … | `chat_template_kwargs.reasoning_effort` |
+
+A model folder is matched to the served model by its lowercased folder name, so
+`OsaurusAI/Raptor-0.7-4B-JANG_6M` applies to the model served as
+`raptor-0.7-4b-jang_6m`. A folder needs a `config.json` to count.
+
+Rules, same as the rest of discovery:
+
+- A variant whose id you declared yourself on the model is kept exactly as you
+  wrote it. Only variants discovery added are refreshed on replay.
+- `autoDetectVariants: false` turns this off; the folder is then not read at all.
+- The folder is re-read on `/osaurus-model-discovery`, so a newly downloaded
+  model is picked up without a restart.
+
+`enable_thinking` on/off is confirmed against a live Osaurus host: with
+`enable_thinking: false` the response carries no reasoning, with `true` it does.
+`reasoning_effort` is emitted the same way but has not been verified live yet.
 
 ### Compacting sooner
 
@@ -240,8 +270,8 @@ opencode itself keeps them — the plugin never holds a key of its own.
 Sources are tried in order, first hit wins:
 
 1. **`OPENCODE_AUTH_CONTENT`** — inlined by opencode for RPC-invoked plugins.
-2. **`~/.local/share/opencode/opencode.db`** — opencode v2's current store, a
-   SQLite `credential` table keyed by `integration_id`:
+2. **`~/.local/share/opencode/opencode.db`** — opencode v2's store, a SQLite
+   `credential` table keyed by `integration_id`:
 
    ```
    id             cred_145a255c8001...
@@ -250,29 +280,15 @@ Sources are tried in order, first hit wins:
    value          {"type":"key","key":"osk-v1...."}
    ```
 
-3. **`~/.local/share/opencode/auth.json`** — the v1 store:
+The key is looked up by the provider's config id. The `value` discriminant is
+`type: "key"`; any entry carrying a `key` is accepted. The plugin reads
+`opencode.db` strictly read-only.
 
-   ```json
-   {
-     "myhost":     { "type": "api", "key": "osk-v1...." },
-     "otherhost":  { "type": "api", "key": "osk-v1...." }
-   }
-   ```
+The v1 `auth.json` and `auth.json.old` files are no longer read: opencode v2 does
+not use them.
 
-4. **`~/.local/share/opencode/auth.json.old`** — left behind when v2 migrated
-   to SQLite.
-
-The key is looked up by the provider's config id. Note that the stores disagree
-on the discriminant — the JSON writes `type: "api"`, SQLite writes
-`type: "key"` — so both are accepted; matching on `"api"` alone reads nothing
-from the current store and reproduces the 401.
-
-`auth.json.old` is worth knowing about because opencode leaves it behind during
-the migration rather than deleting it, so the keys are usually still there.
-
-An explicit `providers.<id>.settings.apiKey` always wins, as does the older
-`{ "provider": { … } }` nesting written by opencode v1. A provider stored with a
-trailing slash is matched either way.
+An explicit `providers.<id>.settings.apiKey` always wins. A provider stored with
+a trailing slash is matched either way.
 
 When a host answers 401 and the plugin had **no** key to send, the report says
 `no credential found for provider "…"`, because that is a failure in this lookup
@@ -448,8 +464,12 @@ Semantics:
   `sampling` is on (the default); keys you configured yourself are skipped.
 - **Every discovered model is materialised**, including ones whose `/show`
   returned nothing — those keep opencode's own default.
-- **Everything opencode already resolved is preserved** — variants, cost,
-  status, `enabled`, and anything the config declared explicitly.
+- **Variants from local MLX chat templates are added** by id, and a variant you
+  declared with the same id keeps its body. See
+  [Variants from local MLX models](#variants-from-local-mlx-models).
+- **Everything else opencode already resolved is preserved** — variants you did
+  not name locally, cost, status, `enabled`, and anything the config declared
+  explicitly.
 - Capability flags are only touched when `capabilities: true`.
 
 ## Programmatic use
@@ -512,13 +532,16 @@ src/
   report.ts   Renders the two session-command reports
   userconfig.ts  Reads user-written limit.context values from the config files
   auth.ts     Reads opencode's auth store: OPENCODE_AUTH_CONTENT, the SQLite
-              credential table, auth.json, then auth.json.old
+              credential table
+   mlx.ts      Reads local MLX model folders for chat-template variants
   config.ts   Options parsing + provider detection
   jsonc.ts    Tolerant JSONC parser (comments, trailing commas)
   logger.ts   Structured console logger
   cli.ts      Standalone read-only scanner
 test/
   plugin.test.ts  Drives the plugin through the v2 model transform lifecycle
+  mlx.test.ts     Chat-template variant detection and merge rules
+  auth.test.ts    Credential lookup against an opencode-shaped SQLite store
 ```
 
 ## License

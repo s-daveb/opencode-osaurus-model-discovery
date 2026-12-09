@@ -41,6 +41,8 @@ export function parseOptions(raw: Record<string, unknown> | undefined): OsaurusD
       : DEFAULT_AUTO_DETECT_PORTS,
     preserveContext: opts.preserveContext === true,
     sampling: opts.sampling !== false,
+    autoDetectVariants: opts.autoDetectVariants !== false,
+    mlxModelsDir: typeof opts.mlxModelsDir === "string" ? opts.mlxModelsDir : undefined,
     configHome: typeof opts.configHome === "string" ? opts.configHome : undefined,
     projectDir: typeof opts.projectDir === "string" ? opts.projectDir : undefined,
   }

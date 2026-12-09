@@ -134,6 +134,19 @@ export interface OsaurusDiscoveryOptions {
    */
   sampling?: boolean
   /**
+   * Turn the chat-template switches of local MLX models (`enable_thinking`,
+   * `reasoning_effort`) into opencode variants. Default: true.
+   *
+   * Variants are added only where a model's template exposes the switch. A
+   * variant whose id the user already declared is left alone.
+   */
+  autoDetectVariants?: boolean
+  /**
+   * MLX model folder read for chat templates. Default: `~/.MLXModels`, then
+   * `~/MLXModels`.
+   */
+  mlxModelsDir?: string
+  /**
    * Directory holding the global opencode config. Default:
    * `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
    *

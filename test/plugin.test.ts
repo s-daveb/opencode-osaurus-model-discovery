@@ -178,6 +178,8 @@ function harness(options: {
       // `~/.config/opencode` or any project file above the temp dir.
       configHome: path.join(tempHome, "config-home"),
       projectDir: tempHome,
+      // Likewise for MLX folders: never read the developer's real `~/.MLXModels`.
+      mlxModelsDir: path.join(tempHome, "mlx"),
       ...options.options,
     },
     provider: {
@@ -1037,5 +1039,61 @@ describe("provider detection", () => {
     expect(detected("https://fake.agentosaurus.ai/v1")).toBe(false)
     expect(detected("https://osaurus.ai.fake.dev/v1")).toBe(false)
     expect(detected("https://example.com/v1")).toBe(false)
+  })
+})
+
+describe("local MLX variants", () => {
+  const RAPTOR = "raptor-0.6-4b-jang_6m"
+  const TEMPLATE = "{%- set enable_thinking = enable_thinking | default(true) %}\n{{ messages }}"
+
+  async function seedMlx(): Promise<void> {
+    const dir = path.join(tempHome, "mlx", "OsaurusAI", "Raptor-0.6-4B-JANG_6M")
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, "config.json"), "{}")
+    await writeFile(path.join(dir, "chat_template.jinja"), TEMPLATE)
+  }
+
+  beforeEach(async () => {
+    host.serve(DEFAULT_HOST_MODELS)
+    await rm(path.join(tempHome, "mlx"), { recursive: true, force: true })
+  })
+
+  test("a chat-template switch becomes variants on the served model", async () => {
+    await seedMlx()
+    const h = harness({ inventory: [osaurusProvider("host1", host.baseURL)] })
+    await h.run()
+
+    const model = h.models("host1").get(RAPTOR)
+    expect(model.variants.map((variant: { id: string }) => variant.id)).toEqual(["thinking", "no-thinking"])
+    expect(model.variants[1].body).toEqual({ chat_template_kwargs: { enable_thinking: false } })
+  })
+
+  test("autoDetectVariants: false leaves variants alone", async () => {
+    await seedMlx()
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      options: { autoDetectVariants: false },
+    })
+    await h.run()
+
+    expect(h.models("host1").get(RAPTOR).variants).toEqual([])
+  })
+
+  test("a user-declared variant with the same id keeps its body", async () => {
+    await seedMlx()
+    const userBody = { chat_template_kwargs: { enable_thinking: true, mine: 1 } }
+    const h = harness({
+      inventory: [osaurusProvider("host1", host.baseURL)],
+      models: new Map([
+        [RAPTOR, { ...defaultModel("host1", RAPTOR), variants: [{ id: "thinking", body: userBody }] }],
+      ]),
+    })
+    await h.run()
+
+    const variants = h.models("host1").get(RAPTOR).variants as Array<{ id: string; body: unknown }>
+    expect(variants.find((variant) => variant.id === "thinking")?.body).toEqual(userBody)
+    expect(variants.find((variant) => variant.id === "no-thinking")?.body).toEqual({
+      chat_template_kwargs: { enable_thinking: false },
+    })
   })
 })

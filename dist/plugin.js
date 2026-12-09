@@ -13,6 +13,8 @@ function parseOptions(raw) {
     autoDetectPorts: Array.isArray(opts.autoDetectPorts) ? opts.autoDetectPorts : DEFAULT_AUTO_DETECT_PORTS,
     preserveContext: opts.preserveContext === true,
     sampling: opts.sampling !== false,
+    autoDetectVariants: opts.autoDetectVariants !== false,
+    mlxModelsDir: typeof opts.mlxModelsDir === "string" ? opts.mlxModelsDir : undefined,
     configHome: typeof opts.configHome === "string" ? opts.configHome : undefined,
     projectDir: typeof opts.projectDir === "string" ? opts.projectDir : undefined
   };
@@ -82,16 +84,12 @@ var OsaurusReport = Rpc.define({
 });
 
 // src/auth.ts
-import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 function authDir() {
   const xdgData = process.env.XDG_DATA_HOME;
   const dataHome = xdgData && xdgData.length > 0 ? xdgData : path.join(os.homedir(), ".local", "share");
   return path.join(dataHome, "opencode");
-}
-function getAuthFilePath() {
-  return path.join(authDir(), "auth.json");
 }
 function getCredentialDbPath() {
   return path.join(authDir(), "opencode.db");
@@ -104,20 +102,6 @@ function keyOf(entry) {
     return;
   const { key } = entry;
   return typeof key === "string" && key.trim().length > 0 ? key.trim() : undefined;
-}
-async function fromJsonFile(providerName, file) {
-  try {
-    const parsed = JSON.parse(await fs.readFile(file, "utf8"));
-    const store = asAuthMap(parsed?.provider ?? parsed);
-    for (const name of providerKeyCandidates(providerName)) {
-      const key = Object.hasOwn(store, name) ? keyOf(store[name]) : undefined;
-      if (key)
-        return key;
-    }
-    return;
-  } catch {
-    return;
-  }
 }
 async function fromSqlite(providerName) {
   let DatabaseSync;
@@ -165,7 +149,7 @@ async function getProviderApiKey(providerName) {
         return key;
     }
   }
-  return await fromSqlite(providerName) ?? await fromJsonFile(providerName, getAuthFilePath()) ?? await fromJsonFile(providerName, path.join(authDir(), "auth.json.old"));
+  return fromSqlite(providerName);
 }
 
 // src/osaurus.ts
@@ -379,13 +363,37 @@ function patchFor(info, options = {}, providerID) {
     if (Object.keys(sampling).length > 0)
       patch.sampling = sampling;
   }
+  const variants = options.localVariants?.get(info.id.toLowerCase());
+  if (variants && variants.length > 0)
+    patch.variants = variants;
   return patch;
 }
-function applyPatch(model, patch, providerBody, written) {
+function sameBody(left, right) {
+  return JSON.stringify(left?.body) === JSON.stringify(right.body);
+}
+function applyPatch(model, patch, providerBody, written, writtenVariants) {
   const changed = [];
   if (patch.limit && typeof patch.limit.context === "number") {
     model.limit = { ...model.limit, context: patch.limit.context };
     changed.push(`limit.context=${patch.limit.context}`);
+  }
+  if (patch.variants && patch.variants.length > 0) {
+    const next = Array.isArray(model.variants) ? [...model.variants] : [];
+    let touched = false;
+    for (const variant of patch.variants) {
+      const index = next.findIndex((existing) => existing?.id === variant.id);
+      if (index === -1) {
+        next.push({ id: variant.id, body: variant.body });
+        touched = true;
+        changed.push(`variant=${variant.id}`);
+      } else if (writtenVariants?.includes(variant.id) && !sameBody(next[index], variant)) {
+        next[index] = { id: variant.id, body: variant.body };
+        touched = true;
+        changed.push(`variant=${variant.id}`);
+      }
+    }
+    if (touched)
+      model.variants = next;
   }
   if (patch.sampling) {
     const body = model.body ?? {};
@@ -418,6 +426,10 @@ function applyPatch(model, patch, providerBody, written) {
   }
   return changed;
 }
+function variantIdsWritten(model, patch) {
+  const held = Array.isArray(model.variants) ? model.variants : [];
+  return (patch.variants ?? []).filter((variant) => held.some((existing) => existing?.id === variant.id && sameBody(existing, variant))).map((variant) => variant.id);
+}
 function patchesFor(infos, options = {}, providerID) {
   const patches = new Map;
   for (const info of infos)
@@ -430,6 +442,73 @@ function mergeOptionsOf(options) {
     preserveContext: options.preserveContext === true,
     sampling: options.sampling !== false
   };
+}
+
+// src/mlx.ts
+import { promises as fs } from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+var EFFORT_LEVELS = ["low", "medium", "high"];
+function defaultMlxModelsDirs(home = os2.homedir()) {
+  return [path2.join(home, ".MLXModels"), path2.join(home, "MLXModels")];
+}
+function variantsOfTemplate(template) {
+  const variants = [];
+  if (/\benable_thinking\b/.test(template)) {
+    variants.push({ id: "thinking", body: { chat_template_kwargs: { enable_thinking: true } } });
+    variants.push({ id: "no-thinking", body: { chat_template_kwargs: { enable_thinking: false } } });
+  }
+  const effortLines = template.split(`
+`).filter((line) => line.includes("reasoning_effort")).join(`
+`);
+  for (const level of EFFORT_LEVELS) {
+    if (new RegExp(`['"]${level}['"]`).test(effortLines)) {
+      variants.push({ id: `reasoning-${level}`, body: { chat_template_kwargs: { reasoning_effort: level } } });
+    }
+  }
+  return variants;
+}
+async function childDirs(dir) {
+  try {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => path2.join(dir, entry.name));
+  } catch {
+    return [];
+  }
+}
+async function isModelFolder(dir) {
+  try {
+    await fs.access(path2.join(dir, "config.json"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function scanMlxModels(dirs) {
+  const roots = new Set;
+  for (const dir of dirs) {
+    try {
+      roots.add(await fs.realpath(dir));
+    } catch {}
+  }
+  const found = new Map;
+  for (const root of roots) {
+    for (const namespace of await childDirs(root)) {
+      for (const model of await childDirs(namespace)) {
+        const name = path2.basename(model).toLowerCase();
+        if (found.has(name) || !await isModelFolder(model))
+          continue;
+        let template = "";
+        try {
+          template = await fs.readFile(path2.join(model, "chat_template.jinja"), "utf8");
+        } catch {}
+        const variants = variantsOfTemplate(template);
+        if (variants.length > 0)
+          found.set(name, variants);
+      }
+    }
+  }
+  return found;
 }
 
 // src/report.ts
@@ -585,8 +664,8 @@ function renderInfo(state, models) {
 
 // src/userconfig.ts
 import { promises as fs2 } from "node:fs";
-import os2 from "node:os";
-import path2 from "node:path";
+import os3 from "node:os";
+import path3 from "node:path";
 
 // src/jsonc.ts
 function parseJsonc(input) {
@@ -683,13 +762,13 @@ function removeTrailingCommas(input) {
 var CONFIG_NAMES = ["opencode.json", "opencode.jsonc"];
 function defaultConfigHome() {
   const xdg = process.env.XDG_CONFIG_HOME;
-  const base = xdg && xdg.length > 0 ? xdg : path2.join(os2.homedir(), ".config");
-  return path2.join(base, "opencode");
+  const base = xdg && xdg.length > 0 ? xdg : path3.join(os3.homedir(), ".config");
+  return path3.join(base, "opencode");
 }
 async function existingConfigs(dir) {
   const found = [];
   for (const name of CONFIG_NAMES) {
-    const file = path2.join(dir, name);
+    const file = path3.join(dir, name);
     try {
       await fs2.access(file);
       found.push(file);
@@ -701,13 +780,13 @@ async function configFiles(opts = {}) {
   const files = [];
   files.push(...await existingConfigs(opts.configHome ?? defaultConfigHome()));
   const levels = [];
-  const root = opts.projectRoot ? path2.resolve(opts.projectRoot) : undefined;
-  let dir = path2.resolve(opts.projectDir ?? process.cwd());
+  const root = opts.projectRoot ? path3.resolve(opts.projectRoot) : undefined;
+  let dir = path3.resolve(opts.projectDir ?? process.cwd());
   for (;; ) {
     levels.push(dir);
     if (root && dir === root)
       break;
-    const parent = path2.dirname(dir);
+    const parent = path3.dirname(dir);
     if (parent === dir)
       break;
     dir = parent;
@@ -716,7 +795,7 @@ async function configFiles(opts = {}) {
   for (const level of levels)
     files.push(...await existingConfigs(level));
   for (const level of levels)
-    files.push(...await existingConfigs(path2.join(level, ".opencode")));
+    files.push(...await existingConfigs(path3.join(level, ".opencode")));
   return files;
 }
 async function readUserLimits(opts = {}) {
@@ -778,12 +857,28 @@ var plugin = {
       }
     };
     let userLimits = await readLimits();
+    const readVariants = async () => {
+      if (!options.autoDetectVariants)
+        return new Map;
+      try {
+        const found = await scanMlxModels(options.mlxModelsDir ? [options.mlxModelsDir] : defaultMlxModelsDirs());
+        logger.debug("MLX chat templates scanned", { models: found.size });
+        return found;
+      } catch (error) {
+        logger.debug("MLX model folder unreadable; no variants added", {
+          error: error instanceof Error ? error.message : String(error)
+        });
+        return new Map;
+      }
+    };
+    let localVariants = await readVariants();
     const patches = new Map;
     const attempted = new Set;
     const added = new Set;
     const discovered = new Map;
     const appliedContext = new Map;
     const writtenBody = new Map;
+    const writtenVariants = new Map;
     const scanned = [];
     let scannedAt;
     const reportState = () => ({ scanned, discovered, added, scannedAt, appliedContext });
@@ -797,7 +892,7 @@ var plugin = {
         providers: pending.map((provider) => provider.id).join(",")
       });
       const summary = await discoverProviders(pending, options, logger);
-      const mergeOptions = { ...mergeOptionsOf(options), userLimits };
+      const mergeOptions = { ...mergeOptionsOf(options), userLimits, localVariants };
       scanned.push(...summary.scanned);
       scannedAt = new Date;
       for (const [providerID, infos] of summary.discovered) {
@@ -839,6 +934,7 @@ var plugin = {
       scanned.length = 0;
       scannedAt = undefined;
       userLimits = await readLimits();
+      localVariants = await readVariants();
       const found = await scan(current.filter(isProviderLike));
       if (found > 0) {
         try {
@@ -860,9 +956,14 @@ var plugin = {
             added.add(`${providerID}/${modelID}`);
           editor.update(providerID, modelID, (model) => {
             const key = `${providerID}/${modelID}`;
-            const changed = applyPatch(model, patch, providerBody, writtenBody.get(key));
+            const changed = applyPatch(model, patch, providerBody, writtenBody.get(key), writtenVariants.get(key));
             if (changed.length > 0)
               updated++;
+            if (patch.variants) {
+              const ids = variantIdsWritten(model, patch);
+              if (ids.length > 0)
+                writtenVariants.set(key, ids);
+            }
             if (patch.sampling) {
               const record = {};
               const named = model;

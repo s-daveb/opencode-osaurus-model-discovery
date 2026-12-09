@@ -20,12 +20,14 @@ export {
   DEFAULT_TIMEOUT_MS,
   DEFAULT_MODELS_ENDPOINT,
 } from "./osaurus.js"
-export { getProviderApiKey, getAuthFilePath } from "./auth.js"
+export { getProviderApiKey, getCredentialDbPath } from "./auth.js"
 export { baseUrlOf, isOsaurusProvider, parseOptions, DEFAULT_AUTO_DETECT_PORTS, OSAURUS_HOSTS } from "./config.js"
 export type { ProviderLike } from "./config.js"
 export { parseJsonc, stripJsonc } from "./jsonc.js"
 export { readUserLimits, configFiles, defaultConfigHome } from "./userconfig.js"
 export type { UserLimits, UserConfigOptions } from "./userconfig.js"
+export { scanMlxModels, defaultMlxModelsDirs, variantsOfTemplate } from "./mlx.js"
+export type { VariantSpec } from "./mlx.js"
 export { renderDiscovery, renderInfo } from "./report.js"
 export type { EffectiveModel, ReportState } from "./report.js"
 export { createLogger, SERVICE } from "./logger.js"

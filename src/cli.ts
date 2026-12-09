@@ -15,7 +15,7 @@
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { getAuthFilePath, getProviderApiKey } from "./auth.js"
+import { getCredentialDbPath, getProviderApiKey } from "./auth.js"
 import { baseUrlOf, isOsaurusProvider, parseOptions, type ProviderLike } from "./config.js"
 import { parseJsonc } from "./jsonc.js"
 import { createLogger } from "./logger.js"
@@ -100,7 +100,7 @@ async function main(): Promise<void> {
   const options = parseOptions(args.timeoutMs === undefined ? undefined : { timeoutMs: args.timeoutMs })
 
   logger.info(`Config: ${configPath}`)
-  logger.info(`Auth:   ${getAuthFilePath()}`)
+  logger.info(`Auth:   ${getCredentialDbPath()}`)
 
   const providers = providersFromConfig(config)
   const jsonReport: Record<string, OsaurusModelInfo[]> = {}

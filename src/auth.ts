@@ -1,4 +1,3 @@
-import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { OsaurusAuth } from "./types.js"
@@ -14,12 +13,10 @@ import type { OsaurusAuth } from "./types.js"
  * Sources are tried in order, first hit wins:
  *
  *   1. `OPENCODE_AUTH_CONTENT`   — inlined by opencode for RPC-invoked plugins.
- *   2. `opencode.db`             — current store; a SQLite `credential` table.
- *   3. `auth.json`               — opencode v1 layout.
- *   4. `auth.json.old`           — left behind when v2 migrated to SQLite.
+ *   2. `opencode.db`             — opencode v2's store; a SQLite `credential` table.
  *
- * The order is deliberate and data-driven rather than format-sniffing: it is
- * the next migration that should cost one added line, not a rewrite.
+ * The v1 `auth.json` files are deliberately not read: opencode v2 no longer
+ * uses them.
  */
 
 /** Directory holding opencode's auth material, as per the XDG data home. */
@@ -29,20 +26,7 @@ function authDir(): string {
   return path.join(dataHome, "opencode")
 }
 
-/**
- * Resolve the opencode auth store path.
- *
- * Defaults to `$XDG_DATA_HOME/opencode/auth.json` (i.e.
- * `~/.local/share/opencode/auth.json`), matching opencode's own layout.
- *
- * Kept for compatibility: `auth.json` is still the v1 path, and the SQLite
- * store below lives in the same directory.
- */
-export function getAuthFilePath(): string {
-  return path.join(authDir(), "auth.json")
-}
-
-/** opencode v2's SQLite store, same directory as the v1 `auth.json`. */
+/** opencode v2's SQLite credential store, `$XDG_DATA_HOME/opencode/opencode.db`. */
 export function getCredentialDbPath(): string {
   return path.join(authDir(), "opencode.db")
 }
@@ -65,23 +49,6 @@ function keyOf(entry: unknown): string | undefined {
   if (!entry || typeof entry !== "object") return undefined
   const { key } = entry as OsaurusAuth
   return typeof key === "string" && key.trim().length > 0 ? key.trim() : undefined
-}
-
-/** Read a provider's entry out of a JSON store file, if one exists. */
-async function fromJsonFile(providerName: string, file: string): Promise<string | undefined> {
-  try {
-    const parsed = JSON.parse(await fs.readFile(file, "utf8")) as unknown
-    // v1 nested everything under a `provider` key; v2 wrote a flat map.
-    const store = asAuthMap((parsed as { provider?: unknown })?.provider ?? parsed)
-    for (const name of providerKeyCandidates(providerName)) {
-      const key = Object.hasOwn(store, name) ? keyOf(store[name]) : undefined
-      if (key) return key
-    }
-    return undefined
-  } catch {
-    // Absent, unreadable or malformed: try the next source.
-    return undefined
-  }
 }
 
 /** Read one provider's credential from opencode's SQLite `credential` table. */
@@ -159,9 +126,5 @@ export async function getProviderApiKey(providerName: string): Promise<string | 
     }
   }
 
-  return (
-    (await fromSqlite(providerName)) ??
-    (await fromJsonFile(providerName, getAuthFilePath())) ??
-    (await fromJsonFile(providerName, path.join(authDir(), "auth.json.old")))
-  )
+  return fromSqlite(providerName)
 }

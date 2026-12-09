@@ -7,6 +7,7 @@ import {
   type OsaurusSamplingParams,
 } from "./types.js"
 import type { UserLimits } from "./userconfig.js"
+import type { VariantSpec } from "./mlx.js"
 
 export interface MergeOptions {
   /** Derive capability flags from `/show`. Default: false. */
@@ -20,6 +21,8 @@ export interface MergeOptions {
    * `<providerID>/<modelID>`. Discovery never overwrites these.
    */
   userLimits?: UserLimits
+  /** Variants derived from local MLX chat templates, keyed by lowercased model id. */
+  localVariants?: ReadonlyMap<string, VariantSpec[]>
 }
 
 /** The fields discovery wants to write onto a model. */
@@ -28,6 +31,8 @@ export interface ModelPatch {
   capabilities?: Model.Capabilities
   /** Sampling values to merge into the model request `body`. */
   sampling?: OsaurusSamplingParams
+  /** Chat-template variants from a local MLX model folder. */
+  variants?: VariantSpec[]
 }
 
 export interface MergeOutcome {
@@ -96,7 +101,14 @@ export function patchFor(info: OsaurusModelInfo, options: MergeOptions = {}, pro
     if (Object.keys(sampling).length > 0) patch.sampling = sampling
   }
 
+  const variants = options.localVariants?.get(info.id.toLowerCase())
+  if (variants && variants.length > 0) patch.variants = variants
+
   return patch
+}
+
+function sameBody(left: unknown, right: VariantSpec): boolean {
+  return JSON.stringify((left as { body?: unknown })?.body) === JSON.stringify(right.body)
 }
 
 /**
@@ -111,18 +123,41 @@ export function patchFor(info: OsaurusModelInfo, options: MergeOptions = {}, pro
  * that still matches it is discovery's own and may be refreshed; a different
  * value is the user's and is left alone. Without this, a replay would mistake
  * discovery's own output for user configuration and freeze stale params.
+ *
+ * Variants follow the same rule, keyed by id: a missing id is added, and an id
+ * in `writtenVariants` (discovery's from a previous pass) may be refreshed. A
+ * user-declared variant with the same id is never replaced.
  */
 export function applyPatch(
   model: Record<string, any>,
   patch: ModelPatch,
   providerBody?: Record<string, unknown>,
   written?: Record<string, number>,
+  writtenVariants?: readonly string[],
 ): string[] {
   const changed: string[] = []
 
   if (patch.limit && typeof patch.limit.context === "number") {
     model.limit = { ...model.limit, context: patch.limit.context }
     changed.push(`limit.context=${patch.limit.context}`)
+  }
+
+  if (patch.variants && patch.variants.length > 0) {
+    const next = Array.isArray(model.variants) ? [...model.variants] : []
+    let touched = false
+    for (const variant of patch.variants) {
+      const index = next.findIndex((existing) => existing?.id === variant.id)
+      if (index === -1) {
+        next.push({ id: variant.id, body: variant.body })
+        touched = true
+        changed.push(`variant=${variant.id}`)
+      } else if (writtenVariants?.includes(variant.id) && !sameBody(next[index], variant)) {
+        next[index] = { id: variant.id, body: variant.body }
+        touched = true
+        changed.push(`variant=${variant.id}`)
+      }
+    }
+    if (touched) model.variants = next
   }
 
   if (patch.sampling) {
@@ -160,6 +195,19 @@ export function applyPatch(
   }
 
   return changed
+}
+
+/**
+ * Ids of the variants discovery holds on a model after `applyPatch`.
+ *
+ * Only ids whose body matches discovery's own value count, so a user-declared
+ * variant with the same id is never claimed as discovery's on replay.
+ */
+export function variantIdsWritten(model: Record<string, any>, patch: ModelPatch): string[] {
+  const held: Array<{ id?: string; body?: unknown }> = Array.isArray(model.variants) ? model.variants : []
+  return (patch.variants ?? [])
+    .filter((variant) => held.some((existing) => existing?.id === variant.id && sameBody(existing, variant)))
+    .map((variant) => variant.id)
 }
 
 /**
