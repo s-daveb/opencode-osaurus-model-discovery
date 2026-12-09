@@ -92,7 +92,8 @@ const plugin: Plugin.Plugin = {
     const readVariants = async (): Promise<Map<string, VariantSpec[]>> => {
       if (!options.autoDetectVariants) return new Map()
       try {
-        const found = await scanMlxModels(options.mlxModelsDir ? [options.mlxModelsDir] : defaultMlxModelsDirs())
+        const dirs = options.mlxModelsDir === undefined ? defaultMlxModelsDirs() : [options.mlxModelsDir].flat()
+        const found = await scanMlxModels(dirs)
         logger.debug("MLX chat templates scanned", { models: found.size })
         return found
       } catch (error) {

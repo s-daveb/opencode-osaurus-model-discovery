@@ -82,8 +82,19 @@ describe("scanMlxModels", () => {
   })
 
   test("a missing directory is skipped rather than failing", async () => {
+    await writeModel("OsaurusAI", "gemma-4-E4B-it-8bit", THINKING_TEMPLATE)
+    const found = await scanMlxModels([path.join(root, "does-not-exist"), root])
+    expect(found.has("gemma-4-e4b-it-8bit")).toBe(true)
+  })
+
+  test("a folder with no models yields nothing", async () => {
     const found = await scanMlxModels([path.join(root, "does-not-exist")])
     expect(found.size).toBe(0)
+  })
+
+  test("a single path, as a list of one, works", async () => {
+    await writeModel("OsaurusAI", "gemma-4-E4B-it-8bit", THINKING_TEMPLATE)
+    expect((await scanMlxModels([root])).size).toBe(1)
   })
 
   test("the same folder listed twice is read once", async () => {

@@ -161,7 +161,7 @@ Force it off with `settings.osaurus === false`, or use the plugin-level
 | `sampling`          | `boolean`  | `true`   | Push discovered `temperature` / `top_p` / `top_k` into each model's request `body`. |
 | `preserveContext`   | `boolean`  | `false`  | Write no `limit.context` at all, leaving opencode's value in place. |
 | `autoDetectVariants` | `boolean` | `true`   | Add variants (`thinking`/`no-thinking`, `reasoning-<level>`) from local MLX chat templates. See [Variants from local MLX models](#variants-from-local-mlx-models). |
-| `mlxModelsDir`      | `string`   | `~/.MLXModels`, then `~/MLXModels` | MLX model folder read for chat templates. |
+| `mlxModelsDir`      | `string \| string[]` | `~/.MLXModels`, then `~/MLXModels` | MLX model folder(s) read for chat templates. Set one path, or a list to read several. |
 | `providers.include` | `string[]` | —        | Only scan these provider ids. |
 | `providers.exclude` | `string[]` | —        | Never scan these provider ids. |
 | `showEndpoint`      | `string`   | `/show`  | Path appended to `baseURL` for the show call. |
@@ -196,6 +196,19 @@ from opencode's variant menu:
 A model folder is matched to the served model by its lowercased folder name, so
 `OsaurusAI/Raptor-0.7-4B-JANG_6M` applies to the model served as
 `raptor-0.7-4b-jang_6m`. A folder needs a `config.json` to count.
+
+To read a different folder, or several, set `mlxModelsDir` in the plugin options:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "git+ssh://git@github.com/s-daveb/opencode-osaurus-model-discovery.git#v1.10.0",
+      "options": { "mlxModelsDir": ["/Volumes/models/MLX", "~/.MLXModels"] }
+    }
+  ]
+}
+```
 
 Rules, same as the rest of discovery:
 

@@ -23,6 +23,13 @@ export interface ProviderLike {
   settings?: Record<string, unknown>
 }
 
+/** A single path or a list of paths; anything else falls back to the defaults. */
+function mlxDirsOf(raw: unknown): string[] | undefined {
+  const list = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : []
+  const dirs = list.filter((dir): dir is string => typeof dir === "string" && dir.trim().length > 0)
+  return dirs.length > 0 ? dirs : undefined
+}
+
 /**
  * Normalize plugin options coming from
  * `plugins: [{ "package": "opencode-osaurus-model-discovery", "options": { ... } }]`.
@@ -42,7 +49,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): OsaurusD
     preserveContext: opts.preserveContext === true,
     sampling: opts.sampling !== false,
     autoDetectVariants: opts.autoDetectVariants !== false,
-    mlxModelsDir: typeof opts.mlxModelsDir === "string" ? opts.mlxModelsDir : undefined,
+    mlxModelsDir: mlxDirsOf(opts.mlxModelsDir),
     configHome: typeof opts.configHome === "string" ? opts.configHome : undefined,
     projectDir: typeof opts.projectDir === "string" ? opts.projectDir : undefined,
   }

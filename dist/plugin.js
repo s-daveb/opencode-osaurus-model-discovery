@@ -1,6 +1,11 @@
 // src/config.ts
 var DEFAULT_AUTO_DETECT_PORTS = [1337];
 var OSAURUS_HOSTS = ["agent.osaurus.ai"];
+function mlxDirsOf(raw) {
+  const list = typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : [];
+  const dirs = list.filter((dir) => typeof dir === "string" && dir.trim().length > 0);
+  return dirs.length > 0 ? dirs : undefined;
+}
 function parseOptions(raw) {
   const opts = raw ?? {};
   return {
@@ -14,7 +19,7 @@ function parseOptions(raw) {
     preserveContext: opts.preserveContext === true,
     sampling: opts.sampling !== false,
     autoDetectVariants: opts.autoDetectVariants !== false,
-    mlxModelsDir: typeof opts.mlxModelsDir === "string" ? opts.mlxModelsDir : undefined,
+    mlxModelsDir: mlxDirsOf(opts.mlxModelsDir),
     configHome: typeof opts.configHome === "string" ? opts.configHome : undefined,
     projectDir: typeof opts.projectDir === "string" ? opts.projectDir : undefined
   };
@@ -861,7 +866,8 @@ var plugin = {
       if (!options.autoDetectVariants)
         return new Map;
       try {
-        const found = await scanMlxModels(options.mlxModelsDir ? [options.mlxModelsDir] : defaultMlxModelsDirs());
+        const dirs = options.mlxModelsDir === undefined ? defaultMlxModelsDirs() : [options.mlxModelsDir].flat();
+        const found = await scanMlxModels(dirs);
         logger.debug("MLX chat templates scanned", { models: found.size });
         return found;
       } catch (error) {

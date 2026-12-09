@@ -142,10 +142,10 @@ export interface OsaurusDiscoveryOptions {
    */
   autoDetectVariants?: boolean
   /**
-   * MLX model folder read for chat templates. Default: `~/.MLXModels`, then
-   * `~/MLXModels`.
+   * MLX model folder(s) read for chat templates. A single path or a list.
+   * Default: `~/.MLXModels`, then `~/MLXModels`.
    */
-  mlxModelsDir?: string
+  mlxModelsDir?: string | string[]
   /**
    * Directory holding the global opencode config. Default:
    * `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`.
